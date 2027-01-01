@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -27,8 +27,20 @@ Out: whether the battle stops or who leads the man meanwhile (the battle goes on
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The coder shows the fault with the real game on Linux, X11 and Wayland, then mends it there and prepares the Windows case for the lead to start.
+Landing, once the product's own Windows run has passed.
 
 ## Evidence
+Bounds, trials, reports and pictures: gpc21:/opt/coding/share/horse-and-sword/window/behind-trial .
+- The mouse, the keys and the wheel are taken from the battle while the game's window has not the keyboard's focus, in the frame of the return and in one that heard of a loss (`client/stage.pmr#Away`); the cursor is put nowhere meanwhile (`client/controls.pmr#put_cursor`).
+- Passes of the mouse over the game behind turned the view, before and after the mend: on X11 by 171.6 degrees and 0, on labwc and sway by 36 and 0, on Windows by 22.5 and 75 and 0. The side of the blow changed before, never after. The observer's the same on X11, labwc and Windows; it was not tried on sway.
+- Back by a click and by the switcher: off by 3 and 108 degrees on Windows before, 0 after; the next step of the mouse turns the view by its own worth. The click that brings the game forward struck in 8 of 8 on X11 before, in 0 of 30 after; a blow drawn back as the window goes behind was swung on Windows, and is put down now.
+- The pointer stays where it is put and wears the system's arrow on all four. Windows: GitHub run 53105124073, 29 bounds held by the mended game, and the unmended shows the fault in both plays.
+- Runs nobody plays are the same: nine pictures byte for byte, in front and covered, before and after; net:hash at tick 3600 0x38b19e54721abfb7.
+- `mise run check` passed on 2cdbd715, with main merged in; the two tests fail without the mend.
+- GPT 6.3 astra: three low, none above (window/reviews/view-behind-r1.md on the shelf). Mended: a window that came and went between two polls. Dropped: the guard starts anew between a wait and the battle, which needs the return in the very last frame of the wait; the click that brings the game forward also works a screen that lies open there, as in most programs.
+- Not tried: a desktop where the focus follows the mouse, a display with a real graphics card, a Wayland seat without a keyboard, on which the mouse would stay taken.
+- The product's Windows run passed on 2cdbd715: GitHub run 53105400013.
 
 ## Harvest
+- [x] learning: L-6MTYN4V6X7AUFLEC, only the keyboard's focus tells that another window is in front
+- [x] learning: L-GICWKZOBKD3VNUE6, SDL's offscreen video moves the focus between windows
