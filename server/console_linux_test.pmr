@@ -60,14 +60,14 @@ struct Stage {
     scratch:       *mut mem::Arena,   // for one turn of the player's
 }
 
-// A failure of `server`, which is ended for it.
+// A failure of `server`, which is ended for it if it still runs.
 fn failed(server: *Served, allocator: *mut mem::Allocator, why: Str) -> signals::TestFailed {
-    let itself = if let status = signals::exit_status(server.pid) {
-        fmt(mut allocator, ", the server having ended with ${status} by itself")
-    } else {
+    let status = signals::poll(server.pid)
+    if status == signals::RUNNING {
         signals::kill_and_reap(server.pid)
-        ""
     }
+    // an end that was told before this one is in `why` already
+    let itself = if status >= 0 then fmt(mut allocator, ", the server having ended with ${status} by itself") else ""
     return signals::TestFailed(why = fmt(mut allocator, "${why}${itself}; the console gave:\n${server.said.as_str()}"))
 }
 
@@ -116,10 +116,10 @@ fn speak_to(stage: *mut Stage, server: *Served, allocator: *mut mem::Allocator) 
     set stage.player.host.port = port_of(server) orelse return failed(server, mut allocator, "no port was said")
 }
 
-fn listen(player: *mut Player, allocator: *mut mem::Allocator, mut buf: []mut u8) {
+fn listen(player: *mut Player, allocator: *mut mem::Allocator, mut buf: []mut u8) -> Nothing | signals::TestFailed {
     loop {
         let step = udp::receive(mut player.socket, mut allocator, mut buf) orelse err {
-            panic("could not hear the host: ${err}")
+            return signals::TestFailed(why = fmt(mut allocator, "could not hear the host: ${err}"))
         }
         let taken = if step as udp::Step.{
             Got     => step.value
@@ -136,14 +136,14 @@ fn listen(player: *mut Player, allocator: *mut mem::Allocator, mut buf: []mut u8
             }
             Accepted => { set player.seated = some(Seated(key = heard.value.key, tick = heard.value.tick)) }
             News     => { set player.news_at = time::Instant.now() }
-            Refused  => panic("the host refused the test's player")
+            Refused  => return signals::TestFailed(why = "the host refused the test's player")
             Ended    => {}
         }
     }
 }
 
-// Joins as a client does, with the cookie the host hands out, said again until it is answered; none if it never is.
-fn join(stage: *mut Stage, key: u64, goes_on: bool) -> ?Seated {
+// Joins as a client does, with the cookie the host hands out, said again until it is answered.
+fn join(stage: *mut Stage, key: u64, goes_on: bool) -> Seated | signals::TestFailed {
     let mut player = stage.player
     let mut buf    = [2048]u8(fill = 0)
     let began = time::Instant.now()
@@ -161,42 +161,44 @@ fn join(stage: *mut Stage, key: u64, goes_on: bool) -> ?Seated {
             let ends = seal::Ends(code = invite::NO_CODE, run = 0, asker = player.asker)
             seal::close(&ends, seal::Way.Up, player.said, &mut bytes, &mut allocator)
             udp::send(player.socket, &mut allocator, player.host, bytes.slice(0, bytes.len())) orelse err {
-                panic("could not send to the host: ${err}")
+                return signals::TestFailed(why = fmt(&mut allocator, "could not send to the host: ${err}"))
             }
         }
-        listen(mut player, &mut allocator, &mut buf)
+        listen(mut player, &mut allocator, &mut buf) orelse return
         if let seated = player.seated {
-            return some(seated)
+            return seated
         }
         os::sleep(0.001)
     }
-    return none
+    return signals::TestFailed(why = "no answer came")
 }
 
 // Says nothing until the host has taken the player for gone: past the silence it allows them it sends them nothing more.
-fn dropped(stage: *mut Stage) -> bool {
+fn dropped(stage: *mut Stage) -> Nothing | signals::TestFailed {
     let mut player = stage.player
     let mut buf    = [2048]u8(fill = 0)
     let began = time::Instant.now()
     while began.elapsed().secs() < signals::PATIENCE_S {
         mut stage.scratch.free_all()
         let mut allocator = mut stage.scratch.allocator()
-        listen(mut player, &mut allocator, &mut buf)
+        listen(mut player, &mut allocator, &mut buf) orelse return
         if began.elapsed().secs() > stage.silence_s and player.news_at.elapsed().secs() > 1.0 {
-            return true
+            return
         }
         os::sleep(0.001)
     }
-    return false
+    return signals::TestFailed(why = "the host went on sending to a player who said nothing")
 }
 
 // The player joins `server`, says nothing until they are taken for gone, and joins again, while the battle goes on.
 fn come_back(stage: *mut Stage, server: *Served, allocator: *mut mem::Allocator) -> Nothing | signals::TestFailed {
-    let first = join(mut stage, 0, goes_on = false) orelse return failed(server, mut allocator, "the host did not take the player in")
-    if not dropped(mut stage) {
-        return failed(server, mut allocator, "the host went on sending to a player who said nothing")
+    let first = join(mut stage, 0, goes_on = false) orelse err {
+        return failed(server, mut allocator, fmt(mut allocator, "the host did not take the player in: ${err.why}"))
     }
-    let second = join(mut stage, first.key, goes_on = true) orelse return failed(server, mut allocator, "the host did not take the player back")
+    dropped(mut stage) orelse err { return failed(server, mut allocator, err.why) }
+    let second = join(mut stage, first.key, goes_on = true) orelse err {
+        return failed(server, mut allocator, fmt(mut allocator, "the host did not take the player back: ${err.why}"))
+    }
     if second.tick - first.tick < stage.silence_ticks {
         return failed(server, mut allocator, fmt(mut allocator, "the battle went from tick ${first.tick} to ${second.tick} while its player was silent for ${stage.silence_ticks} ticks and more"))
     }
@@ -239,9 +241,11 @@ fn goes_on_from(stage: *Stage, allocator: *mut mem::Allocator, save: Str) -> Not
     let net = net_content::Net.load(&mut allocator, "content/net") orelse panic("the shipped net settings are refused")
     let folder  = path::join(&mut allocator, signals::build_root(&mut allocator), fmt(&mut allocator, "console-test-${name}-${os::pid()}"))
     os::remove_all(&mut allocator, folder) orelse _ {}
-    let exe = signals::built_server(&mut allocator, folder) orelse err { panic(err.why) }
-
     let own socket = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+    let exe = signals::built_server(&mut allocator, folder) orelse err {
+        os::remove_all(&mut allocator, folder) orelse _ {}
+        panic(err.why)
+    }
     let mut player = Player(socket = &mut socket, host = udp::Peer(address = udp::LOOPBACK, port = 0), digest = net_content::agreed_digest(&net, &hosting.battle), asker = cookie::drawn_nonzero(), said = 0, cookie = cookie::NO_COOKIE, cookies = 0, seated = none, news_at = time::Instant.now())
     let mut stage  = Stage(
         exe           = exe,
@@ -301,7 +305,9 @@ fn asked_with_a_full_console(stage: *mut Stage, allocator: *mut mem::Allocator) 
         return failed(&server, mut allocator, "the console could not be filled")
     }
     // the host says who came
-    let _ = join(mut stage, 0, goes_on = false) orelse return failed(&server, mut allocator, "the host did not take the player in")
+    let _ = join(mut stage, 0, goes_on = false) orelse err {
+        return failed(&server, mut allocator, fmt(mut allocator, "the host did not take the player in: ${err.why}"))
+    }
     if (os::file_size(save) orelse _ { -1 }) >= 0 {
         return failed(&server, mut allocator, "a save was there before the server was asked to end")
     }
