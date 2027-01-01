@@ -14,6 +14,8 @@ $deadlineS = 300
 mise run pack
 if ($LASTEXITCODE -ne 0) { throw "pack exited with $LASTEXITCODE" }
 $zip = Get-ChildItem $env:HAS_BUILD -Recurse -Filter horse-and-sword-windows-x86_64.zip | Select-Object -First 1
+# the release attaches this very file, the one played from below
+if ($env:GITHUB_OUTPUT) { "zip=$($zip.FullName)" >> $env:GITHUB_OUTPUT }
 
 # a space and a letter outside ASCII, as in many a player's own folders
 $unpacked = Join-Path $env:RUNNER_TEMP "spel för två"
@@ -87,6 +89,8 @@ try {
 
     # as few frames as alone: the runner draws each on its processor, in about half a second
     Wait-Played "joined" (Start-Typed "joined" "$line --frames 120")
+    # a line that went wrong could have started a battle of the client's own
+    [void] (Wait-Told "host: (seat [0-9]+ taken by) ")
     [void] (Wait-Told "host: (saved tick)")
 
     # what the player text turns a player away from, shown to be so
