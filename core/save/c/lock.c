@@ -337,6 +337,42 @@ int64_t pmr_lock_hard_link(const uint8_t *existing, int64_t existing_len, const 
 #endif
 }
 
+// Creates an empty file at `path` that is its user's own and takes its other rights from the folder, as one the game did
+// not make would be (used by tests). On Windows an elevated program's files are the Administrators' unless it names
+// their owner. Returns 1 on success.
+int64_t pmr_lock_make_own_file(const uint8_t *path, int64_t length, int64_t *err_out) {
+#ifdef _WIN32
+	wchar_t wide[PATH_MOST];
+	if (!widen(path, length, wide, err_out)) return 0;
+	PSID user = pmr_win_user_sid(err_out);
+	if (user == NULL) return 0;
+	SECURITY_DESCRIPTOR sd;
+	if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+		!SetSecurityDescriptorOwner(&sd, user, FALSE)) {
+		*err_out = (int64_t)GetLastError();
+		return 0;
+	}
+	SECURITY_ATTRIBUTES sa = {(DWORD)sizeof sa, &sd, FALSE};
+	HANDLE file = CreateFileW(wide, GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) {
+		*err_out = (int64_t)GetLastError();
+		return 0;
+	}
+	CloseHandle(file);
+	return 1;
+#else
+	char buf[PATH_MOST];
+	if (!copy_path(path, length, buf, err_out)) return 0;
+	int fd = open(buf, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (mode_t)0644);
+	if (fd < 0) {
+		*err_out = (int64_t)errno;
+		return 0;
+	}
+	close(fd);
+	return 1;
+#endif
+}
+
 // Sets the Unix process umask and returns the previous mask (used by Unix tests).
 int64_t pmr_lock_set_umask(int64_t mask) {
 #ifdef _WIN32
