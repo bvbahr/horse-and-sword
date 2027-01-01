@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -29,8 +29,15 @@ Out: where he stands (`standoff_from`), how a horse stops anywhere else, a sword
 B-NE7ZDDW25XWDCFPG, from the mounted bearer and the man on foot (`U-DRKFOOCY2GF767QL`, 2027-01-01): in 24 battles of spar_bearers (233 s each) four spells of 5.7 to 9.7 s mostly within 2 cm out of reach; none before that unit landed. Tools and figures on the shelf: spears-and-horses/bearer-stands/built/.
 
 ## Next
-A coder tries to have a rider who is out of reach come the rest of the way.
+Close.
 
 ## Evidence
+- On main as `a3a98e7f` (2027-01-01): `47ba99be` and `6c750bbe`. On the merged code `mise run check`, check:traps (692 of 692), net:hash, save:resume and smoke (12 PASS) passed.
+- Staged 0.5, 3 and 5 mm out of reach, 20 s: the longest without a blow is 41 ticks, against 600 of 600 before.
+- 48 bouts of two riders: 96 of 96 move 0.000 m and turn 0 degrees in 20 s, and all land blows.
+- 24 battles of spar_bearers: no spell over 5 s is mostly within 2 cm out of reach (four before). Five spells of 5.3 to 7.6 s are left, and all are chases of one who rides off (at most 2 ticks within 2 cm), as five of the nine before were.
+- Lance duels: all rows the same. A man who stands and fights gives 0.3 m at most; the longest beside one who backs away 4.6 s; both as before. The lone rider lands 650/626/571/645 blows for 657/633/585/629; spells over 10 s 12/13/39/33 for 11/18/44/36.
+- Review (GPT 6.3 astra, 2027-01-01): land, with one low, a step so small that rounding loses it, mended in `6c750bbe`. On the shelf, spears-and-horses/reviews/two-riders-strike-r1.md.
 
 ## Harvest
+- [x] learning: L-S6TN63FQKCHAN7T5 says now what cured it
