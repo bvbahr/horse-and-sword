@@ -36,11 +36,12 @@ While somebody drags the window by its title bar or edge on Windows, Windows hol
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-DESIGN.md is settled and its probe has passed on GitHub's Windows runner. The code (its "Where it goes") is being written; then the trial with the packed game (its step 2), which the lead starts on the runner, and the review.
+DESIGN.md is settled and its probe has passed on GitHub's Windows runner. The code is written and reviewed (gpc21:/opt/coding/share/horse-and-sword/window/reviews/held-window-code-r1.md). The trial with the packed game (its step 2) is being written on the throwaway branch `a-held-window-trial`; the lead starts it on the runner, and lands the branch once it holds.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - The way itself, by the probe on Windows Server 2025 (gpc21:/opt/coding/share/horse-and-sword/window/held-window-probe/, runs 53055979831 and 53058294541): with SDL's own pump no hold of ten seconds had more than three turns; on the fiber each had 640 to 653, the longest 84 ms, and the picture on the screen never stood for over 144 ms.
+- Linux: `client/pump_unix.pmr` calls SDL's own pump as before, and no C file is built there; `mise run check`, `net:hash`, `save:resume` and `smoke` passed on `3404bf03`, and `check` again on `b55699a6` with main merged in.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
