@@ -1,6 +1,7 @@
-# Has a server's console hold whoever writes to it, as a player's does while text is selected in it, and fails unless the
-# battle goes on meanwhile, the server's lines come once the text is let go, and the server, asked to end with text
-# selected, saves its battle and ends in the time Windows gives it. Only Windows has such a console.
+# Has a console hold whoever writes to it, as a player's does while text is selected in it, and fails unless a server's
+# battle goes on meanwhile, as does the picture of a client that hosts for itself; their lines come once the text is let
+# go; and, asked to end with text selected, each ends in the time Windows gives a console's program, the server with its
+# battle saved. Only Windows has such a console.
 #
 # By hand, on a Windows machine, from the repository's root, and with hands off it, as it drags the mouse and presses keys:
 #
@@ -13,7 +14,7 @@ $ErrorActionPreference = "Stop"
 
 # What Windows gives a console program whose window is closed (CTRL_CLOSE_EVENT's time-out).
 $allowedMs = 5000
-# A server whose lines are held as it ends waits a second for them (core/lines) before it is gone. One gone sooner had
+# A program whose lines are held as it ends waits a second for them (core/lines) before it is gone. One gone sooner had
 # none held, and the case has shown nothing.
 $heldMs = 900
 # The longest any one thing is waited for.
@@ -100,14 +101,44 @@ function Get-Screen([int] $id) { (Read-Console $id "Screen") -join "`n" }
 
 function Test-Selected([int] $id) { (Read-Console $id "Selected") -contains "True" }
 
-# Selects text in the server's console, as a user does by dragging the mouse over it, and then has the host take the
-# client for gone and back again, both of which it has to say. $told is how often it has said so before. The text is left
-# selected.
-function Invoke-HeldReturn($serving, [IntPtr] $window, $playing, [string] $log, [int] $told) {
+# The window of a program's console, with QuickEdit on in it from then on.
+function Get-ConsoleWindow([int] $id) { [IntPtr] [long] (Read-Console $id "Window" | Select-Object -Last 1) }
+
+# Selects text in a program's console, as a user does by dragging the mouse over it, and leaves it selected.
+function Select-Text([int] $id, [IntPtr] $window) {
     [Desk]::Front($window)
     $at = [Desk]::Inside($window)
     [Desk]::Drag($at.Left + 12, $at.Top + 12, $at.Left + 312, $at.Top + 42)
-    Wait-Until { Test-Selected $serving.Id } "no text of the console is selected"
+    Wait-Until { Test-Selected $id } "no text of the console is selected"
+}
+
+# Lets the selected text go, as a user does.
+function Clear-Selection([IntPtr] $window) {
+    [Desk]::Front($window)
+    [Desk]::Key($escape)
+}
+
+# Waits for a program asked at $asked to end, with text of its console selected, and gives how long it took.
+function Wait-Ended($process, [DateTime] $asked, [string] $who) {
+    if (-not $process.WaitForExit($deadlineS * 1000)) { throw "the $who went on, with text of its console selected" }
+    $tookMs = [int] ($process.ExitTime.ToUniversalTime() - $asked).TotalMilliseconds
+    if ($process.ExitCode -ne 0) { throw "the $who ended with $($process.ExitCode), $tookMs ms after it was asked" }
+    if ($tookMs -ge $allowedMs) { throw "the $who took $tookMs ms to end, of $allowedMs" }
+    if ($tookMs -lt $heldMs) { throw "the $who ended $tookMs ms after it was asked, so none of its lines was held as it ended" }
+    $tookMs
+}
+
+function Stop-Started {
+    foreach ($process in $script:started) {
+        if (-not $process.HasExited) { $process.Kill() }
+    }
+    $script:started = @()
+}
+
+# Selects text in the server's console and then has the host take the client for gone and back again, both of which it
+# has to say. $told is how often it has said so before. The text is left selected.
+function Invoke-HeldReturn($serving, [IntPtr] $window, $playing, [string] $log, [int] $told) {
+    Select-Text $serving.Id $window
 
     $back = [regex]::Matches((Get-Log $log), "the battle goes on").Count
     [Desk]::Suspend($playing.Handle)
@@ -133,11 +164,10 @@ function Test-Held([string] $way) {
         $serving = Start-InConsole $Server @("--content", $content, "--hosting", "strike_apart", "--port", $port, "--save", $save)
         $playing = Start-Logged $Client @("--content", $content, "--scenario", "render_gate_strike", "--join", "localhost:$port", "--key-file", (Join-Path $run "$way.key"), "--frames", "100000", "--width", "320", "--height", "180") $log
         Wait-Until { (Get-Log $log) -match "first snapshot" } "the client got no snapshot"
-        $window = [IntPtr] [long] (Read-Console $serving.Id "Window" | Select-Object -Last 1)
+        $window = Get-ConsoleWindow $serving.Id
 
         Invoke-HeldReturn $serving $window $playing $log 0
-        [Desk]::Front($window)
-        [Desk]::Key($escape)
+        Clear-Selection $window
         Wait-Until { (Get-Screen $serving.Id) -match "(?s)seat 0 taken by.*$silentLine.*$backLine" } "the host's lines did not come, in the order they were said, once the text was let go"
         # a host that stood still can answer its client once it goes on, so what it says of that is read too
         $released = Get-Screen $serving.Id
@@ -148,11 +178,7 @@ function Test-Held([string] $way) {
         $when = [regex]::Match(($said -join "`n"), '\d{4}-\d\d-\d\dT[0-9:.]+Z')
         if (-not $when.Success) { throw "the server was not asked to end: $said" }
         $asked = [DateTime]::Parse($when.Value, $null, "RoundtripKind")
-        if (-not $serving.WaitForExit($deadlineS * 1000)) { throw "the server went on, with text of its console selected" }
-        $tookMs = [int] ($serving.ExitTime.ToUniversalTime() - $asked).TotalMilliseconds
-        if ($serving.ExitCode -ne 0) { throw "the server ended with $($serving.ExitCode), $tookMs ms after it was asked" }
-        if ($tookMs -ge $allowedMs) { throw "the server took $tookMs ms to end, of $allowedMs" }
-        if ($tookMs -lt $heldMs) { throw "the server ended $tookMs ms after it was asked, so none of its lines was held as it ended" }
+        $tookMs = Wait-Ended $serving $asked "server"
         if (-not (Test-Path $save)) { throw "the server left no save" }
         $savedMs = [int] ((Get-Item $save).LastWriteTimeUtc - $asked).TotalMilliseconds
         if ($savedMs -lt 0) { throw "the server made no save after it was asked to end" }
@@ -168,12 +194,73 @@ function Test-Held([string] $way) {
         Write-Host (Get-Log $log)
         throw
     } finally {
-        foreach ($process in $script:started) {
-            if (-not $process.HasExited) { $process.Kill() }
+        Stop-Started
+    }
+}
+
+# The moments of the battle there are pictures of in $folder, in order.
+function Get-Pictured([string] $folder) {
+    Get-ChildItem $folder -Filter "shot-*.png" | ForEach-Object { [int] ($_.BaseName -replace '^shot-|\.0s$') } | Sort-Object
+}
+
+# The moments of the pictures the console says were saved, from the top down.
+function Get-Told([int] $id) {
+    [regex]::Matches((Get-Screen $id), 'shot-(\d+)\.0s\.png') | ForEach-Object { [int] $_.Groups[1].Value }
+}
+
+# Selects text in the client's console and has it save three pictures more, each of which it has to say. The text is left
+# selected. Gives the moment of the newest picture.
+function Invoke-HeldDrawing($playing, [IntPtr] $window, [string] $shots) {
+    Select-Text $playing.Id $window
+    $screen = Get-Screen $playing.Id
+    $had = @(Get-Pictured $shots).Count
+    Wait-Until { @(Get-Pictured $shots).Count -ge $had + 3 } "the client drew no more while text of its console was selected"
+    if ((Get-Screen $playing.Id) -ne $screen) { throw "the console shows a line said while its text is selected, or has lost one:`n$screen" }
+    if (-not (Test-Selected $playing.Id)) { throw "the text did not stay selected" }
+    @(Get-Pictured $shots)[-1]
+}
+
+# A client that hosts for itself, in the classic console, which says a line from the thread that draws for each picture
+# it saves of its battle, one a second. Twice its text is selected: once it is then let go, and the lines are to come,
+# and once its window is closed.
+function Test-HeldClient {
+    $case = [Diagnostics.Stopwatch]::StartNew()
+    $shots = Join-Path $run "shots"
+    [void] (New-Item $shots -ItemType Directory)
+    $playing = $null
+    try {
+        # frames are paced as a display would, so that the run outlasts the case on a quick card too
+        $playing = Start-InConsole $Client @("--content", $content, "--scenario", "spar_bare", "--shots", $shots, "--shot-every", "1", "--least-frame-ms", "20", "--width", "320", "--height", "180")
+        Wait-Until { @(Get-Pictured $shots).Count -ge 2 } "the client drew no picture"
+        Wait-Until { @(Get-Told $playing.Id).Count -ge 1 } "the client said of no picture it saved"
+        $window = Get-ConsoleWindow $playing.Id
+        $drawing = [IntPtr] [Desk]::Drawing($playing.Id)
+        if ($drawing -eq [IntPtr]::Zero) { throw "the client has no window to draw in" }
+
+        $newest = Invoke-HeldDrawing $playing $window $shots
+        Clear-Selection $window
+        Wait-Until { @(Get-Told $playing.Id) -contains $newest } "the client's lines did not come once the text was let go"
+        $told = @(Get-Told $playing.Id)
+        for ($n = 1; $n -lt $told.Count; $n++) {
+            if ($told[$n] -ne $told[$n - 1] + 1) { throw "the client's lines came out of order, or with one lost:`n$(Get-Screen $playing.Id)" }
         }
-        $script:started = @()
+
+        $newest = Invoke-HeldDrawing $playing $window $shots
+        $asked = [DateTime]::UtcNow
+        [Desk]::Close($drawing)
+        $tookMs = Wait-Ended $playing $asked "client"
+        Write-Host "Client: with its console's text selected it drew on, to $newest s of its battle, and ended $tookMs ms after its window was closed (the case took $([int] $case.Elapsed.TotalSeconds) s)"
+    } catch {
+        if ($playing -and -not $playing.HasExited) {
+            Write-Host "----- what the client's console shows"
+            Write-Host (Get-Screen $playing.Id)
+        }
+        throw
+    } finally {
+        Stop-Started
     }
 }
 
 Test-Held "Break"
 Test-Held "Close"
+Test-HeldClient

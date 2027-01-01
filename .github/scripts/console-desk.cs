@@ -45,6 +45,11 @@ public static class Desk
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int how);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, IntPtr kind, IntPtr title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, [Out] char[] name, int length);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessageW(IntPtr window, uint message, IntPtr wide, IntPtr narrow);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int what);
 
     static void Must(bool worked, string what)
@@ -139,6 +144,25 @@ public static class Desk
         SetForegroundWindow(window);
         Thread.Sleep(300);
     }
+
+    // The window a program draws in: one of its own that is seen and is not its console's, which Windows counts as the
+    // program's too. 0 of a program with none.
+    public static long Drawing(int process)
+    {
+        IntPtr window = IntPtr.Zero;
+        var kind = new char[64];
+        while ((window = FindWindowExW(IntPtr.Zero, window, IntPtr.Zero, IntPtr.Zero)) != IntPtr.Zero)
+        {
+            uint of;
+            GetWindowThreadProcessId(window, out of);
+            if (of != (uint)process || !IsWindowVisible(window)) continue;
+            if (new string(kind, 0, GetClassNameW(window, kind, kind.Length)) != "ConsoleWindowClass") return window.ToInt64();
+        }
+        return 0;
+    }
+
+    // What a click on the window's close button sends it.
+    public static void Close(IntPtr window) { Must(PostMessageW(window, 0x10, IntPtr.Zero, IntPtr.Zero), "closing the window"); }
 
     // --- the mouse and the keyboard
 
