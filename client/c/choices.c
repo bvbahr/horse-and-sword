@@ -238,7 +238,7 @@ static int64_t choices_open_shared_handle(const uint8_t *path, int64_t length, i
 		if (!pmr_win_private_security(&sa, err_out)) return -1;
 		HANDLE created = CreateFileW(
 			wide,
-			GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES,
+			GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES,
 			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 			&sa,
 			CREATE_NEW,
@@ -246,15 +246,9 @@ static int64_t choices_open_shared_handle(const uint8_t *path, int64_t length, i
 			NULL
 		);
 		if (created != INVALID_HANDLE_VALUE) {
-			if (!verify_persistent_acls(created, err_out)) {
-				// Mark the open handle for deletion before closing so cleanup never races on the pathname.
-				int64_t acl_err = *err_out;
-				FILE_DISPOSITION_INFO disp;
-				memset(&disp, 0, sizeof disp);
-				disp.DeleteFile = TRUE;
-				(void)SetFileInformationByHandle(created, FileDispositionInfo, &disp, (DWORD)sizeof disp);
+			if (!validate_lock_handle_win(created, err_out)) {
+				pmr_win_remove_made(created);
 				CloseHandle(created);
-				*err_out = acl_err;
 				return -1;
 			}
 			CloseHandle(created);
@@ -513,6 +507,7 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 	int already_existed = (open_err == ERROR_ALREADY_EXISTS);
 
 	if (!validate_lock_handle_win(file, err_out)) {
+		if (!already_existed) pmr_win_remove_made(file);
 		CloseHandle(file);
 		return -1;
 	}
@@ -527,6 +522,7 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 	}
 
 	if (!validate_lock_handle_win(file, err_out)) {
+		if (!already_existed) pmr_win_remove_made(file);
 		unlock_and_close_win(file);
 		return -1;
 	}

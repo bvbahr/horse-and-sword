@@ -150,6 +150,15 @@ PACL pmr_win_private_dacl(int64_t *err_out) {
 	return pmr_win_private.dacl;
 }
 
+// DELETE is asked for only here: asked for when the file is opened, it could refuse one that opens without it.
+void pmr_win_remove_made(HANDLE made) {
+	HANDLE removing = ReOpenFile(made, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_OPEN_REPARSE_POINT);
+	if (removing == INVALID_HANDLE_VALUE) return;
+	FILE_DISPOSITION_INFO disposition = {TRUE};
+	(void)SetFileInformationByHandle(removing, FileDispositionInfo, &disposition, (DWORD)sizeof disposition);
+	CloseHandle(removing);
+}
+
 void pmr_disk_prepare_private(void) {
 	pmr_win_private_sd_init();
 }

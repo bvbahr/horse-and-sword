@@ -1,5 +1,5 @@
-// Shared Windows owner-only security descriptor accessors, implemented in disk_windows.c so lasting writes
-// and future Windows callers share one process-wide InitOnceExecuteOnce cache.
+// What the keepers of private files share on Windows, implemented in disk_windows.c so that all of them share one
+// process-wide InitOnceExecuteOnce cache of the owner-only security descriptor.
 #ifndef PMR_SAVE_WIN_ACL_H
 #define PMR_SAVE_WIN_ACL_H
 
@@ -30,6 +30,11 @@ PACL pmr_win_private_dacl(int64_t *err_out);
 // current TokenUser SID, and a single non-inherited ACCESS_ALLOWED_ACE granting FILE_ALL_ACCESS only to TokenUser.
 // Returns 1 when verified, or 0 with a non-zero diagnostic/Win32 code in `*err_out`.
 int64_t pmr_win_verify_private_acl(const uint8_t *path, int64_t length, int64_t *err_out);
+
+// For a file the caller made and then refused: left behind, it would be refused again at every later start. It goes
+// by its handle, once the last one closes, because by its name it could take a file another client has since put
+// there. The caller still closes `made`.
+void pmr_win_remove_made(HANDLE made);
 
 #endif
 #endif
