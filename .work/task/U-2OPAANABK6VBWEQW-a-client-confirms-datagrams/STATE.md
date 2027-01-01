@@ -29,7 +29,7 @@ Out: what goes into a snapshot, and when. How often a client speaks. Smaller dat
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-An opus designer works out the design on the branch a-client-confirms-datagrams.
+A sonnet coder builds the design, which GPT 6.3 astra has reviewed (shelf, joins/reviews/confirm-datagrams-design.md): nothing wrong in it, two gaps in what the trial showed of a cut, which the build has to measure. Then a review of the code, mise run check and check:traps, a Windows run, land.
 
 ## Evidence
 
