@@ -15,3 +15,4 @@ On deb15.lan (Intel HD 4600, Mesa 25.0.7) the client never finishes a frame that
 ## Notes
 - Found on 2026-12-23 with the client of bef800d. L-WIQTFDSEZWY7XQXT has the times.
 - Ways not tried: a shader for each style, so that the usual one is smaller; asking whether a query is ready before reading it.
+- The endless wait is taken up by U-G24VVUOXGXN5S3IL. agent1 may not use deb15.lan's graphics chip (groups render and video), which the rest of this needs.
