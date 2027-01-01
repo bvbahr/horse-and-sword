@@ -238,7 +238,7 @@ static int64_t choices_open_shared_handle(const uint8_t *path, int64_t length, i
 		if (!pmr_win_private_security(&sa, err_out)) return -1;
 		HANDLE created = CreateFileW(
 			wide,
-			GENERIC_WRITE | READ_CONTROL | FILE_READ_ATTRIBUTES,
+			GENERIC_WRITE | DELETE | READ_CONTROL | FILE_READ_ATTRIBUTES,
 			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 			&sa,
 			CREATE_NEW,
@@ -487,27 +487,12 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 	wchar_t wide[PATH_MOST];
 	if (!widen(path, length, wide, err_out)) return -1;
 
-	SECURITY_ATTRIBUTES sa;
-	if (!pmr_win_private_security(&sa, err_out)) return -1;
-
-	HANDLE file = CreateFileW(
-		wide,
-		GENERIC_WRITE | READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		&sa,
-		OPEN_ALWAYS,
-		FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-		NULL
-	);
-	if (file == INVALID_HANDLE_VALUE) {
-		*err_out = (int64_t)GetLastError();
-		return -1;
-	}
-	DWORD open_err = GetLastError();
-	int already_existed = (open_err == ERROR_ALREADY_EXISTS);
+	int made = 0;
+	HANDLE file = pmr_win_open_lock_file(wide, &made, err_out);
+	if (file == INVALID_HANDLE_VALUE) return -1;
 
 	if (!validate_lock_handle_win(file, err_out)) {
-		if (!already_existed) pmr_win_remove_made(file);
+		if (made) pmr_win_remove_made(file);
 		CloseHandle(file);
 		return -1;
 	}
@@ -522,12 +507,12 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 	}
 
 	if (!validate_lock_handle_win(file, err_out)) {
-		if (!already_existed) pmr_win_remove_made(file);
+		if (made) pmr_win_remove_made(file);
 		unlock_and_close_win(file);
 		return -1;
 	}
 
-	if (already_existed) {
+	if (!made) {
 		PACL dacl = pmr_win_private_dacl(err_out);
 		if (dacl == NULL) {
 			unlock_and_close_win(file);

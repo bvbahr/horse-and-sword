@@ -150,13 +150,37 @@ PACL pmr_win_private_dacl(int64_t *err_out) {
 	return pmr_win_private.dacl;
 }
 
-// DELETE is asked for only here: asked for when the file is opened, it could refuse one that opens without it.
+HANDLE pmr_win_open_lock_file(const wchar_t *path, int *made_out, int64_t *err_out) {
+	SECURITY_ATTRIBUTES sa;
+	if (!pmr_win_private_security(&sa, err_out)) return INVALID_HANDLE_VALUE;
+	DWORD access = GENERIC_WRITE | READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
+	DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+	DWORD flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
+	DWORD code = ERROR_SUCCESS;
+	// another client can make the file, or remove the one it made, between the two openings
+	for (int tries = 0; tries < 8; tries++) {
+		HANDLE file = CreateFileW(path, access, share, NULL, OPEN_EXISTING, flags, NULL);
+		if (file != INVALID_HANDLE_VALUE) {
+			*made_out = 0;
+			return file;
+		}
+		code = GetLastError();
+		if (code != ERROR_FILE_NOT_FOUND) break;
+		file = CreateFileW(path, access | DELETE, share, &sa, CREATE_NEW, flags, NULL);
+		if (file != INVALID_HANDLE_VALUE) {
+			*made_out = 1;
+			return file;
+		}
+		code = GetLastError();
+		if (code != ERROR_FILE_EXISTS) break;
+	}
+	*err_out = (int64_t)code;
+	return INVALID_HANDLE_VALUE;
+}
+
 void pmr_win_remove_made(HANDLE made) {
-	HANDLE removing = ReOpenFile(made, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_OPEN_REPARSE_POINT);
-	if (removing == INVALID_HANDLE_VALUE) return;
 	FILE_DISPOSITION_INFO disposition = {TRUE};
-	(void)SetFileInformationByHandle(removing, FileDispositionInfo, &disposition, (DWORD)sizeof disposition);
-	CloseHandle(removing);
+	(void)SetFileInformationByHandle(made, FileDispositionInfo, &disposition, (DWORD)sizeof disposition);
 }
 
 void pmr_disk_prepare_private(void) {
