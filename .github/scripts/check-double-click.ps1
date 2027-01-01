@@ -42,7 +42,7 @@ $ordinaryEnd = "client: the game ended in the ordinary way"
 
 # before anything is done, and outside what removes the files at the end
 if ($env:XDG_STATE_HOME) { throw "XDG_STATE_HOME is set, and a game would keep its files there, where this check does not look. Unset it and run it again." }
-$there =@($log, $logBefore | Where-Object { Test-Path $_ })
+$there = @($log, $logBefore | Where-Object { Test-Path $_ })
 if ($there) { throw "a game's files are there already, which this check would write over: $($there -join ', '). Move them away and run it again." }
 
 $run = Join-Path ([IO.Path]::GetTempPath()) "double-click"
