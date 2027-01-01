@@ -1,9 +1,10 @@
 // The snapshot model: the host runs the battle and tells each client what the agents are doing, their melee included
-// (the blow each winds up, its aim, and the guard each holds); the clients run nothing. State is quantised, sent as the difference from what the client is known to have (its last acknowledged
+// (the blow each winds up, its aim, and the guard each holds); the clients run nothing. State is quantised, sent as the difference from what the client is known to have (its last confirmed
 // state of that part, carried forward by the agent's own velocity), and what is far from the player's avatar is sent
-// less often. Agents go in blocks of consecutive indices, which are the unit of acknowledgement and of how often
-// something is sent; a block is a few dozen bytes, and a datagram holds as many as fit, each saying which it is and
+// less often. Agents go in blocks of consecutive indices, which are the unit of what a client is known to have and of how
+// often something is sent; a block is a few dozen bytes, and a datagram holds as many as fit, each saying which it is and
 // what it is a delta from, so a snapshot takes few datagrams whatever its baselines, and a lost one costs only its own.
+// A client confirms datagrams by the number each came under, and the host remembers which blocks each held.
 import "../battle/melee"
 import "../battle/world"
 import "./agent_code"
@@ -12,7 +13,6 @@ import "./content"
 import "./handshake"
 import "./header_code"
 import "./seal"
-import "./uplink"
 import "./wire"
 
 // The state of every agent at each of the last `depth` ticks, quantised, and for each block which tick each slot
@@ -135,8 +135,51 @@ fn carried(place: int, vel: int, ticks: int, wire: *content::Wire, tick_hz: int)
     return place + (vel * ticks * wire.position_steps_per_m) / (wire.velocity_steps_per_mps * tick_hz)
 }
 
+// The datagrams to a client that it may yet confirm: for each, its number, the tick it was of and the blocks it held.
+// Each lies at the place its number has in the ring, so the newest go over the oldest.
+struct Notes {
+    numbers: Array[u64],   // by place, 0 for none noted there, or one confirmed since
+    ticks:   Array[int],   // by place
+    held:    Array[u64],   // `words` to a place, a bit for each block
+    words:   int,
+}
+
+// The places for each tick of the history. A confirmation is of use while the history holds its tick, and in that time a
+// player at the full budget is sent some 800 datagrams, fights counted, which the shipped history's places keep.
+let PLACES_A_TICK = 16
+
+fn Notes.make(allocator: *mut mem::Allocator, blocks: int, depth: int) -> Notes {
+    // never fewer than a client can confirm: the datagrams of a join are noted at once, however short the history
+    let places = max(PLACES_A_TICK * depth, seal::WINDOW)
+    let words  = (blocks + 63) / 64
+    return Notes(
+        numbers = Array[u64].with_len(mut allocator, places),
+        ticks   = Array[int].with_len(mut allocator, places),
+        held    = Array[u64].with_len(mut allocator, places * words),
+        words   = words,
+    )
+}
+
+fn place_of(notes: *Notes, number: u64) -> int {
+    return int(number % u64(notes.numbers.len()))
+}
+
+fn write(notes: *mut Notes, number: u64, tick: int, blocks: []int) {
+    let place                = notes.place_of(number)
+    set notes.numbers[place] = number
+    set notes.ticks[place]   = tick
+    for word in 0..notes.words {
+        set notes.held[place * notes.words + word] = 0
+    }
+    for block in blocks {
+        let at             = place * notes.words + block / 64
+        set notes.held[at] = notes.held[at] | (u64(1) << (block % 64))
+    }
+}
+
 // What the host keeps of each client.
 struct Book {
+    notes:       Notes,
     acked:       Array[int],    // per block, the newest tick of it the client has confirmed, 0 for none
     sent_at:     Array[int],    // per block, the tick it was last sent, 0 for never
     deferred_at: Array[int],    // per block, the oldest tick at which a refused or burst-capped datagram left it unsent, 0 for none
@@ -178,6 +221,7 @@ pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content
     let mut books = Array[Book].with_cap(mut allocator, players)
     for _ in 0..players {
         mut books.push(mut allocator, Book(
+            notes       = Notes.make(mut allocator, history.blocks, history.depth),
             acked       = Array[int].with_len(mut allocator, history.blocks),
             sent_at     = Array[int].with_len(mut allocator, history.blocks),
             deferred_at = Array[int].with_len(mut allocator, history.blocks),
@@ -342,27 +386,52 @@ pub fn capture(host: *mut Host, w: *world::World) {
     set host.tick = w.tick
 }
 
-// Takes in what a client has confirmed. A host that goes on from a save hears from clients that saw the battle go further
-// than the save: taken for its own, such a tick would be the newest they confirm until the battle is past it again.
-pub fn acknowledge(host: *mut Host, player: int, acks: []uplink::Ack) {
+// Takes in which datagrams the client of `player` says it has, and confirms every block of each of them that is still
+// noted. Whatever it says, that is one look for each of seal::WINDOW numbers and one pass over the blocks of each
+// datagram not confirmed before.
+pub fn acknowledge(host: *mut Host, player: int, taken: *seal::Window) {
+    for back in 0..seal::WINDOW {
+        // numbers are counted from 1
+        if u64(back) >= taken.newest {
+            break
+        }
+        let number = taken.newest - u64(back)
+        if taken.heard(number) {
+            mut host.confirm_datagram(player, number)
+        }
+    }
+}
+
+// Confirms the blocks of datagram `number` to `player`, if it is still noted, and spends the note: said again, as a
+// confirmation is, it costs one look.
+fn confirm_datagram(host: *mut Host, player: int, number: u64) {
     let mut book = &mut host.books[player]
-    for ack in acks {
-        if ack.tick > host.tick {
-            continue
-        }
-        for block in ack.first_block..min(ack.first_block + ack.blocks, book.acked.len()) {
-            let news              = ack.tick > book.acked[block]
-            set book.acked[block] = max(book.acked[block], ack.tick)
-            // a confirmation said again is no news, and one too old to take a delta from at the next snapshot is no use
-            if book.unheard[block] and news and (baseline(host, book, host.tick + 1, block) != 0) {
-                set book.unheard[block] = false
-                set book.in_vain        = max(0, book.in_vain - HEARD_WORTH)
+    let place = book.notes.place_of(number)
+    if book.notes.numbers[place] != number {
+        return
+    }
+    set book.notes.numbers[place] = 0
+    let tick = book.notes.ticks[place]
+    for word in 0..book.notes.words {
+        let mut left  = book.notes.held[place * book.notes.words + word]
+        let mut block = word * 64
+        while left != 0 {
+            if (left & 1) != 0 {
+                let news              = tick > book.acked[block]
+                set book.acked[block] = max(book.acked[block], tick)
+                // an older sending confirmed after a newer is no news, and one too old to take a delta from at the next snapshot is no use
+                if book.unheard[block] and news and (baseline(host, book, host.tick + 1, block) != 0) {
+                    set book.unheard[block] = false
+                    set book.in_vain        = max(0, book.in_vain - HEARD_WORTH)
+                }
             }
+            set left = left >> 1
+            set block += 1
         }
-        if ack.tick > book.confirmed {
-            set book.confirmed = ack.tick
-            set book.reached   = host.tick
-        }
+    }
+    if tick > book.confirmed {
+        set book.confirmed = tick
+        set book.reached   = host.tick
     }
 }
 
@@ -372,9 +441,12 @@ pub fn has_confirmed(host: *Host, player: int) -> bool {
 }
 
 // Forgets the client of `player`, as when the player comes back as one that holds nothing: what it is sent next stands
-// alone.
+// alone, and nothing it was sent before can be confirmed.
 pub fn forget(host: *mut Host, player: int) {
     let mut book = &mut host.books[player]
+    for mut number in &mut book.notes.numbers {
+        set *number = 0
+    }
     for block in 0..book.acked.len() {
         set book.acked[block]       = 0
         set book.sent_at[block]     = 0
@@ -387,8 +459,9 @@ pub fn forget(host: *mut Host, player: int) {
 }
 
 // Records that the blocks carried by a datagram were handed to the transport at `tick`, so they wait for their next
-// turn or until a later tick is confirmed without them.
-pub fn note_sent(host: *mut Host, player: int, tick: int, blocks: []int) {
+// turn or until a later tick is confirmed without them. `number` is the one it went out under, by which the client
+// confirms it, or none where nobody can have received it (D-VLJP2HYTE7DP36G7).
+pub fn note_sent(host: *mut Host, player: int, number: ?u64, tick: int, blocks: []int) {
     // what goes to one out of reach only tries for them, and says nothing of what their line carries
     let counts = host.in_reach(player)
     // no more than a round past the bound, so that one round heard again outweighs it all
@@ -403,6 +476,9 @@ pub fn note_sent(host: *mut Host, player: int, tick: int, blocks: []int) {
         }
         set book.sent_at[block]     = max(book.sent_at[block], tick)
         set book.deferred_at[block] = 0
+    }
+    if let went = number {
+        mut book.notes.write(went, tick, blocks)
     }
 }
 
@@ -950,11 +1026,13 @@ pub fn encode(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World,
 // the agent the player steers; its state goes in full in the first datagram, with `players`, who holds which seat, and
 // `soldier_in_s`, which is said only of a fallen avatar (header_code::AvatarState), and every datagram says the number
 // of the last input and order the host has taken from the player. Each datagram is filled up to what wire.datagram_bytes
-// leaves besides the session's prefix and the seal.
-pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, player: int, avatar: int, owned_since: int, soldier_in_s: ?int, players: header_code::Players, order_ack: int, input_ack: int, out: *mut Array[Array[u8]]) {
+// leaves besides the session's prefix and the seal. They go out numbered on from `first`.
+pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, player: int, avatar: int, owned_since: int, soldier_in_s: ?int, players: header_code::Players, order_ack: int, input_ack: int, first: u64, out: *mut Array[Array[u8]]) {
     let batch = mut host.encode(mut allocator, w, player, avatar, owned_since, soldier_in_s, players, order_ack, input_ack)
     mut out.extend(mut allocator, batch.datagrams)
-    mut host.note_sent(player, batch.tick, batch.blocks.slice(0, batch.blocks.len()))
+    for index in 0..batch.datagrams.len() {
+        mut host.note_sent(player, some(first + u64(index)), batch.tick, blocks_of(&batch, index))
+    }
 }
 
 // What a client learns from one snapshot datagram.
@@ -967,20 +1045,13 @@ pub struct Arrival {
     pub blocks:    []int,   // the blocks the datagram carried, ascending; good until the client next receives
 }
 
-// A confirmation still to be repeated.
-struct Owed {
-    ack:   uplink::Ack,
-    times: int,
-}
-
 pub struct Client {
     wire:         content::Wire,
     tick_hz:      int,
     history:      History,
     ranged_masks: Array[u8],      // per agent bitmask of ranged weapon slots (bit s set iff slot s is ranged)
-    owed:         Array[Owed],
-    said_in:      Array[int],     // per block, the taking that last said a confirmation of it, 0 for none
-    takings:      int,            // how many times confirmations have been taken
+    taken:        seal::Window,   // the numbers of the datagrams taken in, which is what goes up to confirm them
+    owed:         int,            // how many packets are still owed to say what was last taken in
     repeats:      int,
     newest:       int,            // the newest tick a datagram has brought, 0 before the first
     vouched:      int,            // the newest tick the host is known to have got to by other means, 0 for none
@@ -998,9 +1069,8 @@ pub fn Client.make(allocator: *mut mem::Allocator, net: *content::Net, agents: i
         tick_hz      = tick_hz,
         history      = History.make(mut allocator, agents, net.snapshot.block_agents, net.snapshot.history),
         ranged_masks = Array[u8].with_len(mut allocator, agents),
-        owed         = Array[Owed].with_cap(mut allocator, 64),
-        said_in      = Array[int].with_len(mut allocator, (agents + net.snapshot.block_agents - 1) / net.snapshot.block_agents),
-        takings      = 0,
+        taken        = seal::Window.open(),
+        owed         = 0,
         repeats      = net.avatar.input_redundancy,
         newest       = 0,
         vouched      = 0,
@@ -1017,12 +1087,13 @@ pub fn set_ranged_mask(client: *mut Client, agent: int, mask: u8) {
     set client.ranged_masks[agent] = mask
 }
 
-// Reads a datagram, applies it, and owes the host a confirmation of it. None if it is not a snapshot, is damaged, is
-// of a tick so old that its slot of the history now holds a newer one, of a tick further ahead than the host could have
-// got in the silence the client waits out (a damaged or foreign datagram, another host's, or the host's own after the
-// client slept, which only `vouch` tells apart), or has a block that is a delta from a state the client does not have.
-// A datagram that is dropped leaves the history as it was.
-pub fn receive(client: *mut Client, allocator: *mut mem::Allocator, bytes: []u8) -> ?Arrival {
+// Reads a datagram that came under `number`, applies it, and owes the host a confirmation of it. None if it is not a
+// snapshot, is damaged, is of a tick so old that its slot of the history now holds a newer one, of a tick further ahead
+// than the host could have got in the silence the client waits out (a damaged or foreign datagram, another host's, or
+// the host's own after the client slept, which only `vouch` tells apart), or has a block that is a delta from a state the
+// client does not have. A datagram that is dropped leaves the history as it was and is not confirmed, so that the host
+// sends its blocks again.
+pub fn receive(client: *mut Client, number: u64, bytes: []u8) -> ?Arrival {
     let read    = header_code::read(bytes)
     let head    = read.header
     let tick    = head.tick
@@ -1069,30 +1140,17 @@ pub fn receive(client: *mut Client, allocator: *mut mem::Allocator, bytes: []u8)
             write_quant(&mut client.history, tick, agent, client.staged[agent])
         }
         set client.history.tick_of[(tick % client.history.depth) * client.history.blocks + block] = tick
-        mut client.owe(mut allocator, uplink::Ack(tick = tick, first_block = block, blocks = 1))
     }
     set client.newest = max(client.newest, tick)
+    // only here, with all of it written: a number marked says the client holds what the datagram held
+    mut client.taken.mark(number)
+    set client.owed = client.repeats
     return Arrival(tick = tick, order_ack = head.order_ack, input_ack = head.input_ack, avatar = head.avatar, players = head.players, blocks = client.carried.slice(0, count))
 }
 
 // The host is known to have got to `tick`: its snapshots are taken from there on.
 pub fn vouch(client: *mut Client, tick: int) {
     set client.vouched = tick
-}
-
-// Owes the host the confirmation `ack`. One that continues the run of blocks of the last owed confirmation of the
-// same tick, which has not been sent yet, joins it: blocks arrive in ascending order where datagrams arrive in order,
-// so a snapshot owes one confirmation for each run of consecutive blocks it was sent, not one per block.
-fn owe(client: *mut Client, allocator: *mut mem::Allocator, ack: uplink::Ack) {
-    if client.owed.len() > 0 {
-        let mut last = &mut client.owed[client.owed.len() - 1]
-        let joins = last.times == client.repeats and last.ack.tick == ack.tick and (last.ack.first_block + last.ack.blocks == ack.first_block)
-        if joins and (last.ack.blocks + ack.blocks <= uplink::ACK_BLOCKS_MOST) {
-            set last.ack.blocks += ack.blocks
-            return
-        }
-    }
-    mut client.owed.push(mut allocator, Owed(ack = ack, times = client.repeats))
 }
 
 fn read_absolute(reader: *mut bits::BitReader) -> Quant {
@@ -1260,55 +1318,17 @@ pub fn held(client: *Client, tick: int, agent: int) -> Held {
     )
 }
 
-// The taking that said the block of `ack` which has waited longest, 0 for one never said.
-fn waiting_since(said_in: *Array[int], ack: uplink::Ack) -> int {
-    let mut since = said_in[ack.first_block]
-    for block in ack.first_block + 1..ack.first_block + ack.blocks {
-        set since = min(since, said_in[block])
-    }
-    return since
+// Whether what was taken in has yet to be said in all the packets it is owed.
+pub fn owes(client: *Client) -> bool {
+    return client.owed > 0
 }
 
-// The confirmations to put in the next packet to the host: each is sent `repeats` times in all, since a packet may be
-// lost. One packet carries at most uplink::ACKS_MOST, and a snapshot of far blocks can owe more than all the takings
-// before the next one carry. The host takes what it never hears of as lost and sends it whole again, so one not yet said
-// goes before one said again. Among those not yet said, the block said longest ago goes first, so that none is left out
-// of every packet, and the latest to arrive among equals, since the host deltas against the newest tick a block has
-// confirmed; those said before fill what room is left, the latest first. A confirmation of a tick the history has since
-// moved past is let go: the host could no longer delta against it.
-pub fn take_acks(client: *mut Client, allocator: *mut mem::Allocator) -> Array[uplink::Ack] {
-    let oldest = client.newest - client.history.depth
-    let _ = mut client.owed.remove_where({ debt => debt.ack.tick <= oldest })
-    set client.takings += 1
-    let owed = client.owed.len()
-    // the places of what may go, counted back from the latest: of those not yet said, the lower the key the sooner
-    let mut turns = Array[int].with_cap(mut allocator, uplink::ACKS_MOST)
-    for index in 0..owed {
-        let debt = &client.owed[index]
-        if debt.times == client.repeats {
-            mut turns.push(mut allocator, waiting_since(&client.said_in, debt.ack) * owed + (owed - 1 - index))
-        }
-    }
-    (mut turns.slice(0, turns.len())).sort()
-    let mut back = 0
-    while back < owed and turns.len() < uplink::ACKS_MOST {
-        if client.owed[owed - 1 - back].times < client.repeats {
-            mut turns.push(mut allocator, back)
-        }
-        set back += 1
-    }
-    let taking = min(turns.len(), uplink::ACKS_MOST)
-    let mut acks = Array[uplink::Ack].with_cap(mut allocator, taking)
-    for turn in turns.slice(0, taking) {
-        let mut debt = &mut client.owed[owed - 1 - turn % owed]
-        mut acks.push(mut allocator, debt.ack)
-        set debt.times -= 1
-        for block in debt.ack.first_block..debt.ack.first_block + debt.ack.blocks {
-            set client.said_in[block] = client.takings
-        }
-    }
-    let _ = mut client.owed.remove_where({ debt => debt.times <= 0 })
-    return acks
+// The datagrams taken in, to put in the next packet to the host. A packet may be lost, so each datagram is owed
+// `repeats` of them; a packet sent for any other reason says all of it as well, so a number is said for as long as the
+// window holds it.
+pub fn say_taken(client: *mut Client) -> seal::Window {
+    set client.owed = max(client.owed - 1, 0)
+    return client.taken
 }
 
 // How many agents of `blocks` the client of `player` holds otherwise than the host told it at `tick`: a check of the
