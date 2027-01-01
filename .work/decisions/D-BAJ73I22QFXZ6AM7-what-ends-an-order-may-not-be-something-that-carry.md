@@ -6,6 +6,7 @@ read_if:
   - you change what counts as a march that gets nowhere
 refs:
   - core/battle/ai.pmr#engage_sector_stays_assigned
+  - core/battle/ai.pmr#within_release
   - core/battle/ai.pmr#evaluate_transit_b3
   - core/battle/content.pmr#wheeling_pace
   - core/battle/geometry.pmr#turning_clearance
