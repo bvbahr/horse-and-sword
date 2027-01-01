@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -26,13 +26,13 @@ Out: keeping options, a key or a save on such a disk. Each is refused on purpose
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-Built on branch `a-refused-lock-goes`, with main merged in. GitHub's Windows run 53091892199 tries it; then the landing.
+Nothing but the landing.
 
 ## Evidence
 - As the game was (`d8d7d3e6`), real client and server on a disk where another user owns every file, as on an NFS export that squashes its users (a small FUSE filesystem): after an option was changed the next start was refused for `options.json`, which was not there; with an `options.json` there, the start was refused and went on being refused once the file was deleted. A join and a host with `--save` were refused at the first start already, and left a lock file. On an ordinary folder each of these started. What would disprove the fault was written down before the first run.
 - The same runs with the mend (`db2f1f5d`): after an option was changed the game starts again; with an `options.json` there it is refused, and starts once the file is deleted; a join and a host with `--save` are refused as before. The disk's own log shows no lock file made in any of them, and nothing left. Tools and results on the shelf, `lock-files/fixed-owner-trial/`.
 - On `db2f1f5d` `mise run check`, `check:traps` (648 passed, 0 failed), the smoke runs, `net:hash` and `save:resume` passed. The two new tests, and the older one of the read-only folder, were seen failing with the faults they are for.
-- With main merged in (`12b3399c`) `mise run check` passed. GPT 6.3 astra's review of the mend ended with nothing at medium or above (shelf, `lock-files/reviews/refused-linux-r2.md` and `-r3.md`). Three low findings are dropped, as no player meets them: another program that puts a file under the random name within the moment of the look; an options path of more than 4,088 bytes on such a disk; a folder with exactly one file left to make, in which nothing may be removed.
+- With main merged in (`12b3399c`) `mise run check`, `check:traps` (652 passed, 0 failed) and GitHub's Windows run 53091892199 passed. GPT 6.3 astra's review of the mend ended with nothing at medium or above (shelf, `lock-files/reviews/refused-linux-r2.md` and `-r3.md`). Three low findings are dropped, as no player meets them: another program that puts a file under the random name within the moment of the look; an options path of more than 4,088 bytes on such a disk; a folder with exactly one file left to make, in which nothing may be removed.
 - A first mend removed the lock file that a call had made. GPT 6.3 astra found that it could take away a lock another start held (shelf, `lock-files/reviews/refused-linux-r1.md`), and it was dropped.
 
 ## Harvest
