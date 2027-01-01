@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -32,5 +32,8 @@ B-FPU4Q7PRY24WBRDJ, from `t-blood`, which asked for blood too far away to be lef
 A coder measures where the time goes, mends it and shows the picture unchanged.
 
 ## Evidence
+- Landed on main as 56d61c9e. On 0cee86ca (main merged in): check and smoke (12 PASS); Windows run 53206756404 passed on 63b34ac5, the same client. astra's review: land, nothing found (graphics-cost/blood/review-r1.md on the shelf). No test holds it, since it cannot be seen without a card.
+- rob1, render_gate_crush at 1920x1080, the blood that lies: median 7.38 ms before and 0.60 after on the Radeon, 6.75 and 0.42 on the HD 530; worst second 41.44 and 2.61, 37.19 and 1.77. The whole frame's worst second 162 and 122 ms, 158 and 125. One run each, the change 35 minutes after the base; drawn in turn frame by frame in one run it is 38.8 against 0.82 and 37.6 against 1.85 (graphics-cost/blood/report.md on the shelf).
+- 343 stills of the same moments, by day, night and torchlight, in ink and as a diorama: none differs by more than 2/255.
 
 ## Harvest
