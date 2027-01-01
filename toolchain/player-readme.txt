@@ -28,6 +28,11 @@ for one program. Such a computer can neither play nor host unless Smart App Cont
 App & browser control). That takes its protection away from every program you run, not only this one, and on some
 computers it cannot be turned on again without installing Windows anew. If you do not want that, play on another
 computer.
+
+If the game closes by itself, send whoever helps you the file log.txt and, if it is there, log-before.txt. They hold
+what the game said the last times it ran. To find them, click in the address bar at the top of any folder window, type
+%LOCALAPPDATA%\horse-and-sword and press Enter; Windows may show the names without the .txt. The files can hold your
+Windows user name and the network addresses of those you played with, so send them to nobody else.
 @@both
 
 Join a friend's battle

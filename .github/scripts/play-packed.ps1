@@ -34,6 +34,18 @@ if (-not $source -or $source.Matches[0].Groups[1].Value -match "local changes") 
 }
 Copy-Item (Join-Path $Mesa "*.dll") $folder
 
+# What panics on purpose (toolchain/panic_probe.pmr), which the game has no way to: built while the compiler and mt.exe
+# are still on PATH, and given the game's manifest as packing gives it to the game.
+$probes = Join-Path $env:RUNNER_TEMP "panic-probe"
+[void] (New-Item $probes -ItemType Directory -Force)
+$plainProbe = Join-Path $probes "panic-probe-without-manifest.exe"
+pomar build toolchain/panic_probe.pmr --release -o $plainProbe
+if ($LASTEXITCODE -ne 0) { throw "the panic probe's build exited with $LASTEXITCODE" }
+$probe = Join-Path $probes "panic-probe.exe"
+Copy-Item $plainProbe $probe
+mt.exe -nologo -manifest toolchain\game.manifest "-outputresource:$probe;#1"
+if ($LASTEXITCODE -ne 0) { throw "mt.exe put no manifest in the panic probe" }
+
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
 foreach ($ours in "SDL3.dll", "cl.exe") {
     if (Get-Command $ours -ErrorAction SilentlyContinue) { throw "$ours is still on PATH" }
@@ -114,4 +126,4 @@ if ($resumed.ExitCode -ne 0 -or (Get-Log "$logs\resumed.err") -notmatch "host: r
 
 # the client as the pack built it, before the manifest went into the one in the zip
 $plain = Join-Path (Split-Path $zip.FullName) "build/client.exe"
-& (Join-Path $PSScriptRoot "check-double-click.ps1") -Folder $folder -Plain $plain -Pictures (Join-Path $env:RUNNER_TEMP "double-click-pictures")
+& (Join-Path $PSScriptRoot "check-double-click.ps1") -Folder $folder -Plain $plain -Probe $probe -PlainProbe $plainProbe -Pictures (Join-Path $env:RUNNER_TEMP "double-click-pictures")

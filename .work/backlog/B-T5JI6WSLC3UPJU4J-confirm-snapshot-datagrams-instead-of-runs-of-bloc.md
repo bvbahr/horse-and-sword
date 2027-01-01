@@ -13,3 +13,4 @@ A snapshot owes the host about 33 confirmations, one per run of consecutive bloc
 
 ## Notes
 Found by the review of U-YVMVIS7AAPZB6MBU. The client rate is read from the code, not measured.
+- Since U-HUA3DANCS4MEK3II (2027-01-01) every confirmation is said once before any is said again. Seen there: a client sends about 32 kB a second up, and at 20 frames a second some confirmations still go unsaid (joins/deaf-player-trial on the shelf).

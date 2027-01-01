@@ -16,3 +16,4 @@ On deb15.lan (Intel HD 4600, Mesa 25.0.7) the client never finishes a frame that
 - Found on 2026-12-23 with the client of bef800d. L-WIQTFDSEZWY7XQXT has the times.
 - Ways not tried: a shader for each style, so that the usual one is smaller; asking whether a query is ready before reading it.
 - The endless wait is taken up by U-G24VVUOXGXN5S3IL. agent1 may not use deb15.lan's graphics chip (groups render and video), which the rest of this needs.
+- 2027-01-01: the second line of Done-when is done, tried with a stand-in (25b77654, D-N4OWCUK2CNFCYQSI). If the owner opens the chip of deb15.lan to agent1 (sheet drive-calls/2027-01-01-crash-words, test-on-the-chip): run the client there offscreen with --shots and --bench on a scene with near soldiers, and see it end after some 20 s with status 1 and the card's name in its output.

@@ -137,12 +137,14 @@ fn carried(place: int, vel: int, ticks: int, wire: *content::Wire, tick_hz: int)
 
 // What the host keeps of each client.
 struct Book {
-    acked:       Array[int],   // per block, the newest tick of it the client has confirmed, 0 for none
-    sent_at:     Array[int],   // per block, the tick it was last sent, 0 for never
-    deferred_at: Array[int],   // per block, the oldest tick at which a refused or burst-capped datagram left it unsent, 0 for none
-    snapshots:   int,          // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
-    confirmed:   int,          // the newest tick it has confirmed anything of, 0 for none
-    reached:     int,          // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
+    acked:       Array[int],    // per block, the newest tick of it the client has confirmed, 0 for none
+    sent_at:     Array[int],    // per block, the tick it was last sent, 0 for never
+    deferred_at: Array[int],    // per block, the oldest tick at which a refused or burst-capped datagram left it unsent, 0 for none
+    snapshots:   int,           // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
+    confirmed:   int,           // the newest tick it has confirmed anything of, 0 for none
+    reached:     int,           // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
+    unheard:     Array[bool],   // per block, whether it has gone whole and nothing of it has been confirmed since
+    in_vain:     int,           // how many blocks went whole again while unheard, less HEARD_WORTH for each unheard one confirmed
 }
 
 pub struct Host {
@@ -182,6 +184,8 @@ pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content
             snapshots   = 0,
             confirmed   = 0,
             reached     = 0,
+            unheard     = Array[bool].with_len(mut allocator, history.blocks),
+            in_vain     = 0,
         ))
     }
     return Host(
@@ -347,7 +351,13 @@ pub fn acknowledge(host: *mut Host, player: int, acks: []uplink::Ack) {
             continue
         }
         for block in ack.first_block..min(ack.first_block + ack.blocks, book.acked.len()) {
+            let news              = ack.tick > book.acked[block]
             set book.acked[block] = max(book.acked[block], ack.tick)
+            // a confirmation said again is no news, and one too old to take a delta from at the next snapshot is no use
+            if book.unheard[block] and news and (baseline(host, book, host.tick + 1, block) != 0) {
+                set book.unheard[block] = false
+                set book.in_vain        = max(0, book.in_vain - HEARD_WORTH)
+            }
         }
         if ack.tick > book.confirmed {
             set book.confirmed = ack.tick
@@ -369,16 +379,28 @@ pub fn forget(host: *mut Host, player: int) {
         set book.acked[block]       = 0
         set book.sent_at[block]     = 0
         set book.deferred_at[block] = 0
+        set book.unheard[block]     = false
     }
     set book.confirmed = 0
     set book.reached   = host.tick
+    set book.in_vain   = 0
 }
 
 // Records that the blocks carried by a datagram were handed to the transport at `tick`, so they wait for their next
 // turn or until a later tick is confirmed without them.
 pub fn note_sent(host: *mut Host, player: int, tick: int, blocks: []int) {
+    // what goes to one out of reach only tries for them, and says nothing of what their line carries
+    let counts = host.in_reach(player)
+    // no more than a round past the bound, so that one round heard again outweighs it all
+    let most = (IN_VAIN_ROUNDS + 1) * host.history.blocks
     let mut book = &mut host.books[player]
     for block in blocks {
+        if counts and baseline(host, book, tick, block) == 0 {
+            if book.unheard[block] {
+                set book.in_vain = min(book.in_vain + 1, most)
+            }
+            set book.unheard[block] = true
+        }
         set book.sent_at[block]     = max(book.sent_at[block], tick)
         set book.deferred_at[block] = 0
     }
@@ -440,6 +462,23 @@ fn silence_probe_ticks(host: *Host) -> int {
 // one of them may not take half of it.
 let TRY_SHARE = 16
 
+// A player whose line loses every large datagram still confirms what comes in small ones, and each such confirmation
+// calls the rest lost and lets it all go again, round trip after round trip. A line that merely loses some brings most
+// of what goes again, so the two are told apart by what goes again in vain, counted over all blocks, since a few tries of
+// one block say too little. Once that comes to the battle IN_VAIN_ROUNDS times over, what is still unheard is rationed:
+// no more of it goes at a snapshot than makes up the battle in RATION_MS, the longest unsent first. That bounds what such
+// a player costs, brings the battle within about two seconds once their line carries it again, and delays nothing where
+// little is owed. Each block that does arrive makes up for HEARD_WORTH sent in vain, so that only a line which loses
+// most of what goes again comes to be rationed.
+//
+// The numbers are meant for the shipped battle of some 5,000: rounds are counted and not bytes, so a far larger one
+// costs such a player more. Nor is a delta rationed. Where those that have been arriving grow past what the line
+// carries, as when a standing battle sets off, they go in vain until the history lets their baselines go, some two
+// seconds in which such a player costs several times what they otherwise do, though still within the budget.
+let IN_VAIN_ROUNDS = 3
+let HEARD_WORTH    = 4
+let RATION_MS      = 1500
+
 // Whether `block` holds any living agent within `near_radius_m` of `avatar`.
 fn has_living_near(host: *Host, w: *world::World, avatar: int, block: int) -> bool {
     let reach = host.cfg.near_radius_m * host.cfg.near_radius_m
@@ -473,7 +512,44 @@ fn due_blocks(host: *Host, allocator: *mut mem::Allocator, w: *world::World, pla
             mut due.push(mut allocator, block)
         }
     }
-    return due
+    if book.in_vain < IN_VAIN_ROUNDS * host.history.blocks {
+        return due
+    }
+    return rationed(host, mut allocator, book, avatar / host.history.block_agents, due)
+}
+
+// What is left of `due` for a player whose line keeps failing them (IN_VAIN_ROUNDS).
+fn rationed(host: *Host, allocator: *mut mem::Allocator, book: *Book, avatars: int, due: Array[int]) -> Array[int] {
+    let snapshots = RATION_MS * host.cfg.rate_hz / 1000
+    let ration    = (host.history.blocks + snapshots - 1) / snapshots
+    let mut queue = Array[int].with_cap(mut allocator, due.len())
+    for block in due {
+        if goes_again(book, avatars, block) {
+            mut queue.push(mut allocator, place_in_queue(host, book, block))
+        }
+    }
+    if queue.len() <= ration {
+        return due
+    }
+    (mut queue.slice(0, queue.len())).sort()
+    let mut kept = Array[int].with_cap(mut allocator, due.len())
+    for block in due {
+        if not goes_again(book, avatars, block) or (place_in_queue(host, book, block) <= queue[ration - 1]) {
+            mut kept.push(mut allocator, block)
+        }
+    }
+    return kept
+}
+
+// Whether `block`, which is due, goes whole again with nothing of it heard since it last did, and so may be rationed:
+// not the avatar's own, and not one still owed from a snapshot that had no room for it.
+fn goes_again(book: *Book, avatars: int, block: int) -> bool {
+    return block != avatars and book.unheard[block] and (book.deferred_at[block] == 0)
+}
+
+// The lower, the sooner `block`'s turn: the longest unsent first, and no two blocks alike.
+fn place_in_queue(host: *Host, book: *Book, block: int) -> int {
+    return book.sent_at[block] * host.history.blocks + block
 }
 
 // Whether a client in reach is sent `block` at this snapshot: always when it was deferred from an earlier snapshot,
@@ -903,6 +979,8 @@ pub struct Client {
     history:      History,
     ranged_masks: Array[u8],      // per agent bitmask of ranged weapon slots (bit s set iff slot s is ranged)
     owed:         Array[Owed],
+    said_in:      Array[int],     // per block, the taking that last said a confirmation of it, 0 for none
+    takings:      int,            // how many times confirmations have been taken
     repeats:      int,
     newest:       int,            // the newest tick a datagram has brought, 0 before the first
     vouched:      int,            // the newest tick the host is known to have got to by other means, 0 for none
@@ -921,6 +999,8 @@ pub fn Client.make(allocator: *mut mem::Allocator, net: *content::Net, agents: i
         history      = History.make(mut allocator, agents, net.snapshot.block_agents, net.snapshot.history),
         ranged_masks = Array[u8].with_len(mut allocator, agents),
         owed         = Array[Owed].with_cap(mut allocator, 64),
+        said_in      = Array[int].with_len(mut allocator, (agents + net.snapshot.block_agents - 1) / net.snapshot.block_agents),
+        takings      = 0,
         repeats      = net.avatar.input_redundancy,
         newest       = 0,
         vouched      = 0,
@@ -1180,19 +1260,52 @@ pub fn held(client: *Client, tick: int, agent: int) -> Held {
     )
 }
 
+// The taking that said the block of `ack` which has waited longest, 0 for one never said.
+fn waiting_since(said_in: *Array[int], ack: uplink::Ack) -> int {
+    let mut since = said_in[ack.first_block]
+    for block in ack.first_block + 1..ack.first_block + ack.blocks {
+        set since = min(since, said_in[block])
+    }
+    return since
+}
+
 // The confirmations to put in the next packet to the host: each is sent `repeats` times in all, since a packet may be
-// lost. One packet carries at most uplink::ACKS_MOST, the latest to arrive first, since the host deltas against the
-// newest tick a block has confirmed; the rest wait for the next packet. A confirmation of a tick the history has
-// since moved past is let go: the host could no longer delta against it.
+// lost. One packet carries at most uplink::ACKS_MOST, and a snapshot of far blocks can owe more than all the takings
+// before the next one carry. The host takes what it never hears of as lost and sends it whole again, so one not yet said
+// goes before one said again. Among those not yet said, the block said longest ago goes first, so that none is left out
+// of every packet, and the latest to arrive among equals, since the host deltas against the newest tick a block has
+// confirmed; those said before fill what room is left, the latest first. A confirmation of a tick the history has since
+// moved past is let go: the host could no longer delta against it.
 pub fn take_acks(client: *mut Client, allocator: *mut mem::Allocator) -> Array[uplink::Ack] {
     let oldest = client.newest - client.history.depth
     let _ = mut client.owed.remove_where({ debt => debt.ack.tick <= oldest })
-    let taking = min(client.owed.len(), uplink::ACKS_MOST)
+    set client.takings += 1
+    let owed = client.owed.len()
+    // the places of what may go, counted back from the latest: of those not yet said, the lower the key the sooner
+    let mut turns = Array[int].with_cap(mut allocator, uplink::ACKS_MOST)
+    for index in 0..owed {
+        let debt = &client.owed[index]
+        if debt.times == client.repeats {
+            mut turns.push(mut allocator, waiting_since(&client.said_in, debt.ack) * owed + (owed - 1 - index))
+        }
+    }
+    (mut turns.slice(0, turns.len())).sort()
+    let mut back = 0
+    while back < owed and turns.len() < uplink::ACKS_MOST {
+        if client.owed[owed - 1 - back].times < client.repeats {
+            mut turns.push(mut allocator, back)
+        }
+        set back += 1
+    }
+    let taking = min(turns.len(), uplink::ACKS_MOST)
     let mut acks = Array[uplink::Ack].with_cap(mut allocator, taking)
-    for index in (client.owed.len() - taking)..client.owed.len() {
-        let mut debt = &mut client.owed[index]
+    for turn in turns.slice(0, taking) {
+        let mut debt = &mut client.owed[owed - 1 - turn % owed]
         mut acks.push(mut allocator, debt.ack)
         set debt.times -= 1
+        for block in debt.ack.first_block..debt.ack.first_block + debt.ack.blocks {
+            set client.said_in[block] = client.takings
+        }
     }
     let _ = mut client.owed.remove_where({ debt => debt.times <= 0 })
     return acks
