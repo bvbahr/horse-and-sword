@@ -55,6 +55,7 @@ static int prepare_signals(int ignore_hup) {
 	if (sigaddset(&set, SIGHUP) != 0) return -1;
 	if (sigaddset(&set, SIGINT) != 0) return -1;
 	if (sigaddset(&set, SIGTERM) != 0) return -1;
+	if (sigaddset(&set, SIGPIPE) != 0) return -1;
 	if (sigprocmask(SIG_UNBLOCK, &set, NULL) != 0) return -1;
 
 	struct sigaction dfl;
@@ -63,6 +64,8 @@ static int prepare_signals(int ignore_hup) {
 	if (sigemptyset(&dfl.sa_mask) != 0) return -1;
 	if (sigaction(SIGINT, &dfl, NULL) != 0) return -1;
 	if (sigaction(SIGTERM, &dfl, NULL) != 0) return -1;
+	// as a shell leaves it: a server that wrote to a reader that has gone would die of it
+	if (sigaction(SIGPIPE, &dfl, NULL) != 0) return -1;
 
 	struct sigaction hup = dfl;
 	hup.sa_handler = ignore_hup ? SIG_IGN : SIG_DFL;
@@ -172,10 +175,10 @@ int64_t pmr_signals_test_spawn_server(
 	return (int64_t)pid;
 }
 
-// Sends a signal to `pid`: 1 = SIGHUP, 2 = SIGTERM, anything else = SIGKILL. Returns 0 on success or errno.
+// Sends a signal to `pid`: 1 = SIGHUP, 2 = SIGTERM, 4 = SIGINT, anything else = SIGKILL. Returns 0 on success or errno.
 int64_t pmr_signals_test_send(int64_t pid, int64_t which) {
 	if (pid <= 0) return EINVAL;
-	int sig = which == 1 ? SIGHUP : which == 2 ? SIGTERM : SIGKILL;
+	int sig = which == 1 ? SIGHUP : which == 2 ? SIGTERM : which == 4 ? SIGINT : SIGKILL;
 	if (kill((pid_t)pid, sig) != 0) return errno ? errno : -1;
 	return 0;
 }

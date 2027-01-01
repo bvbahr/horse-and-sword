@@ -1,0 +1,332 @@
+// A real server on a console that takes no lines, as one with text selected does, or whose reader has gone (core/lines):
+// its standard output and error are a pipe of one page that the test fills, drains or leaves, and a player speaks to it
+// over the loopback.
+import "std/os"
+import "std/path"
+import "std/time"
+import "../core/net/content" as net_content
+import "../core/net/cookie"
+import "../core/net/handshake"
+import "../core/net/invite"
+import "../core/net/seal"
+import "../core/net/udp"
+import "./signals"
+#c_source("c/console_linux_test.c")
+
+#link("pmr_console_test_pipe")  extern fn c_pipe(read_end: *mut int, write_end: *mut int) -> int
+#link("pmr_console_test_fill")  extern fn c_fill(read_end: int) -> int
+#link("pmr_console_test_read")  extern fn c_read(read_end: int, into: *mut u8, capacity: int, wait_ms: int) -> int
+#link("pmr_console_test_close") extern fn c_close(end: int)
+
+// What a server on the loopback says last as it comes up, and what it says its port after.
+let UP   = "only this machine can join; --address with this machine's LAN address lets others join\n"
+let PORT = "server up: strike_apart on 127.0.0.1:"
+
+// How soon a server asked to end is to be gone, however little its console takes.
+let GONE_S = 5.0
+
+// A server on a console the test holds.
+struct Served {
+    pid:     int,
+    console: int,      // the end of the pipe the test reads
+    said:    String,   // all that has been read of it
+}
+
+// One run of a client, and what it has heard that it goes by.
+struct Player {
+    socket:  *mut udp::Socket,
+    host:    udp::Peer,
+    digest:  u64,
+    asker:   u64,
+    said:    u64,              // the counter of the newest join said
+    cookie:  cookie::Cookie,   // the newest
+    cookies: int,
+    seated:  ?Seated,          // the newest accept
+    news_at: time::Instant,    // when the battle last came
+}
+
+struct Seated {
+    key:  u64,
+    tick: int,   // the host's battle was at
+}
+
+// What a test of a console is handed.
+struct Stage {
+    exe:           Str,
+    folder:        Str,
+    silence_s:     f64,               // how long a player may say nothing before the host takes them for gone
+    silence_ticks: int,
+    player:        *mut Player,       // not yet joined to any server
+    scratch:       *mut mem::Arena,   // for one turn of the player's
+}
+
+// A failure of `server`, which is ended for it.
+fn failed(server: *Served, allocator: *mut mem::Allocator, why: Str) -> signals::TestFailed {
+    let itself = if let status = signals::exit_status(server.pid) {
+        fmt(mut allocator, ", the server having ended with ${status} by itself")
+    } else {
+        signals::kill_and_reap(server.pid)
+        ""
+    }
+    return signals::TestFailed(why = fmt(mut allocator, "${why}${itself}; the console gave:\n${server.said.as_str()}"))
+}
+
+// Takes what the console gives until it has said `needle`, or, with no needle, until it is at its end.
+fn read_console(server: *mut Served, allocator: *mut mem::Allocator, needle: ?Str) -> Nothing | signals::TestFailed {
+    let awaited = needle orelse "the end of the console"
+    let began   = time::Instant.now()
+    let mut chunk = [4096]u8(fill = 0)
+    while needle == none or not server.said.as_str().contains(awaited) {
+        let count = #unsafe c_read(server.console, &mut chunk[0], chunk.len(), 100)
+        if count < 0 and needle == none {
+            return
+        }
+        if count < 0 or began.elapsed().secs() >= signals::PATIENCE_S {
+            return failed(server, mut allocator, fmt(mut allocator, "'${awaited}' never came"))
+        }
+        for i in 0..count {
+            mut server.said.push(mut allocator, chunk[i])
+        }
+    }
+}
+
+// A server whose standard output and error are a pipe of the test's, once it has said that it is up.
+fn Served.started(allocator: *mut mem::Allocator, exe: Str, save: Str, resume: Str) -> Served | signals::TestFailed {
+    let mut read_end  = 0
+    let mut write_end = 0
+    if #unsafe c_pipe(&mut read_end, &mut write_end) != 0 {
+        return signals::TestFailed(why = "the system gives no pipe of one page")
+    }
+    let console = fmt(mut allocator, "/proc/self/fd/${write_end}")
+    let pid     = signals::spawn_server(mut allocator, exe, "strike_apart", save, resume, console, ignore_hup = false) orelse return
+    #unsafe c_close(write_end)
+    let mut server = Served(pid = pid, console = read_end, said = String.with_cap(mut allocator, 64 * mem::KB))
+    read_console(&mut server, mut allocator, some(UP)) orelse return
+    return server
+}
+
+fn port_of(server: *Served) -> ?int {
+    let from = server.said.as_str().split_once(PORT) orelse return none
+    let port = from.after.split_once(",")            orelse return none
+    return str::parse_int(port.before)
+}
+
+// Has the stage's player speak to `server`, on the port it said.
+fn speak_to(stage: *mut Stage, server: *Served, allocator: *mut mem::Allocator) -> Nothing | signals::TestFailed {
+    set stage.player.host.port = port_of(server) orelse return failed(server, mut allocator, "no port was said")
+}
+
+fn listen(player: *mut Player, allocator: *mut mem::Allocator, mut buf: []mut u8) {
+    loop {
+        let step = udp::receive(mut player.socket, mut allocator, mut buf) orelse err {
+            panic("could not hear the host: ${err}")
+        }
+        let taken = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => return
+        }
+        let bytes = buf.slice(0, taken.count)
+        let said  = if bytes.len() == handshake::REFUSAL_BYTES then bytes else seal::body(bytes)
+        let heard = handshake::Downstream.read(mut allocator, said, handshake::VERSION) orelse continue
+        if heard as handshake::Downstream.{
+            Cookie => {
+                set player.cookie = heard.value.cookie
+                set player.cookies += 1
+            }
+            Accepted => { set player.seated = some(Seated(key = heard.value.key, tick = heard.value.tick)) }
+            News     => { set player.news_at = time::Instant.now() }
+            Refused  => panic("the host refused the test's player")
+            Ended    => {}
+        }
+    }
+}
+
+// Joins as a client does, with the cookie the host hands out, said again until it is answered; none if it never is.
+fn join(stage: *mut Stage, key: u64, goes_on: bool) -> ?Seated {
+    let mut player = stage.player
+    let mut buf    = [2048]u8(fill = 0)
+    let began = time::Instant.now()
+    let mut said_for  = -1
+    let mut last_said = began
+    set player.seated = none
+    while began.elapsed().secs() < signals::PATIENCE_S {
+        mut stage.scratch.free_all()
+        let mut allocator = mut stage.scratch.allocator()
+        if player.cookies != said_for or last_said.elapsed().secs() >= 0.05 {
+            set said_for  = player.cookies
+            set last_said = time::Instant.now()
+            let mut bytes = handshake::encode_join(&mut allocator, handshake::VERSION, key, handshake::Join(digest = player.digest, flies = false, goes_on = goes_on, asker = player.asker, cookie = player.cookie))
+            set player.said += 1
+            let ends = seal::Ends(code = invite::NO_CODE, run = 0, asker = player.asker)
+            seal::close(&ends, seal::Way.Up, player.said, &mut bytes, &mut allocator)
+            udp::send(player.socket, &mut allocator, player.host, bytes.slice(0, bytes.len())) orelse err {
+                panic("could not send to the host: ${err}")
+            }
+        }
+        listen(mut player, &mut allocator, &mut buf)
+        if let seated = player.seated {
+            return some(seated)
+        }
+        os::sleep(0.001)
+    }
+    return none
+}
+
+// Says nothing until the host has taken the player for gone: past the silence it allows them it sends them nothing more.
+fn dropped(stage: *mut Stage) -> bool {
+    let mut player = stage.player
+    let mut buf    = [2048]u8(fill = 0)
+    let began = time::Instant.now()
+    while began.elapsed().secs() < signals::PATIENCE_S {
+        mut stage.scratch.free_all()
+        let mut allocator = mut stage.scratch.allocator()
+        listen(mut player, &mut allocator, &mut buf)
+        if began.elapsed().secs() > stage.silence_s and player.news_at.elapsed().secs() > 1.0 {
+            return true
+        }
+        os::sleep(0.001)
+    }
+    return false
+}
+
+// The player joins `server`, says nothing until they are taken for gone, and joins again, while the battle goes on.
+fn come_back(stage: *mut Stage, server: *Served, allocator: *mut mem::Allocator) -> Nothing | signals::TestFailed {
+    let first = join(mut stage, 0, goes_on = false) orelse return failed(server, mut allocator, "the host did not take the player in")
+    if not dropped(mut stage) {
+        return failed(server, mut allocator, "the host went on sending to a player who said nothing")
+    }
+    let second = join(mut stage, first.key, goes_on = true) orelse return failed(server, mut allocator, "the host did not take the player back")
+    if second.tick - first.tick < stage.silence_ticks {
+        return failed(server, mut allocator, fmt(mut allocator, "the battle went from tick ${first.tick} to ${second.tick} while its player was silent for ${stage.silence_ticks} ticks and more"))
+    }
+}
+
+// Asks `server` to end with `signal`, which it is to have done in good order within GONE_S.
+fn ended(server: *Served, allocator: *mut mem::Allocator, signal: int) -> Nothing | signals::TestFailed {
+    if not signals::send_signal(server.pid, signal) {
+        return failed(server, mut allocator, "the server is not there to be asked to end")
+    }
+    let status = signals::wait_for_exit(mut allocator, server.pid, "", GONE_S) orelse err {
+        return failed(server, mut allocator, err.why)
+    }
+    if status != 0 {
+        return failed(server, mut allocator, fmt(mut allocator, "the server ended with ${status}, which above 1000 is a signal's number and a thousand"))
+    }
+}
+
+// Another server goes on from the save that one asked to end has left.
+fn goes_on_from(stage: *Stage, allocator: *mut mem::Allocator, save: Str) -> Nothing | signals::TestFailed {
+    let size = os::file_size(save) orelse err {
+        return signals::TestFailed(why = fmt(mut allocator, "no save was left at ${save}: ${err}"))
+    }
+    if size <= 0 {
+        return signals::TestFailed(why = fmt(mut allocator, "the save at ${save} is empty"))
+    }
+    let second = Served.started(mut allocator, stage.exe, "", save) orelse return
+    if not second.said.as_str().contains("host: resumed from") {
+        return failed(&second, mut allocator, "the second server did not go on from the save")
+    }
+    ended(&second, mut allocator, signals::SIG_TERM) orelse return
+}
+
+// Builds the server into a folder of this test's own, which is removed once `test` is done with it.
+#alloc fn at_a_console(name: Str, test: *fn(*mut Stage, *mut mem::Allocator) -> Nothing | signals::TestFailed) {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut scratch   = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let hosting = net_content::Hosting.load(&mut allocator, "content/net", "content/battle", "strike_apart") orelse panic("the shipped strike_apart hosting is refused")
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse panic("the shipped net settings are refused")
+    let folder  = path::join(&mut allocator, signals::build_root(&mut allocator), fmt(&mut allocator, "console-test-${name}-${os::pid()}"))
+    os::remove_all(&mut allocator, folder) orelse _ {}
+    let exe = signals::built_server(&mut allocator, folder) orelse err { panic(err.why) }
+
+    let own socket = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+    let mut player = Player(socket = &mut socket, host = udp::Peer(address = udp::LOOPBACK, port = 0), digest = net_content::agreed_digest(&net, &hosting.battle), asker = cookie::drawn_nonzero(), said = 0, cookie = cookie::NO_COOKIE, cookies = 0, seated = none, news_at = time::Instant.now())
+    let mut stage  = Stage(
+        exe           = exe,
+        folder        = folder,
+        silence_s     = f64(net.session.seat_silence_ms) / 1000.0,
+        silence_ticks = net.session.seat_silence_ms * hosting.battle.tuning.tick_hz / 1000,
+        player        = &mut player,
+        scratch       = &mut scratch,
+    )
+    let outcome = test(&mut stage, &mut allocator)
+    udp::close(own socket)
+    os::remove_all(&mut allocator, folder) orelse _ {}
+    let _ = outcome orelse err { panic(err.why) }
+}
+
+// Why what the console said of a player who came, went silent and came back is not what was to be said, if it is not.
+fn out_of_order(since: Str, allocator: *mut mem::Allocator) -> ?Str {
+    let lines = since.lines_collect(mut allocator)
+    let due   = ["host: seat 0 taken by ", "host: seat 0 silent for ", "host: seat 0 is back, from "]
+    for i, line in due {
+        if lines.len() <= i or not lines[i].starts_with(line) {
+            return fmt(mut allocator, "line ${i} after the console was full is not '${line}...'")
+        }
+    }
+    if since.contains("stood still") or since.contains("left out") {
+        return some("the host stood still, or lines were left out")
+    }
+    return none
+}
+
+// A player joins, is taken for gone and is back while nothing reads the console: the battle goes on, and what the host had
+// to say of it all comes, in order, once the console is read.
+fn on_a_full_console(stage: *mut Stage, allocator: *mut mem::Allocator) -> Nothing | signals::TestFailed {
+    let mut server = Served.started(mut allocator, stage.exe, "", "") orelse return
+    speak_to(mut stage, &server, mut allocator) orelse return
+    let before = server.said.len()
+    let filled = #unsafe c_fill(server.console)
+    if filled <= 0 {
+        return failed(&server, mut allocator, "the console could not be filled")
+    }
+    come_back(mut stage, &server, mut allocator)                    orelse return
+    read_console(&mut server, mut allocator, some("is back, from")) orelse return
+    ended(&server, mut allocator, signals::SIG_TERM)                orelse return
+    read_console(&mut server, mut allocator, none)                  orelse return
+
+    if let why = out_of_order(server.said.as_str().slice(before + filled, server.said.len()), mut allocator) {
+        return failed(&server, mut allocator, why)
+    }
+}
+
+// The server is asked to end while a line is being written into a console that is full and is never read.
+fn asked_with_a_full_console(stage: *mut Stage, allocator: *mut mem::Allocator) -> Nothing | signals::TestFailed {
+    let save   = path::join(mut allocator, stage.folder, "battle.save")
+    let server = Served.started(mut allocator, stage.exe, save, "") orelse return
+    speak_to(mut stage, &server, mut allocator) orelse return
+    if #unsafe c_fill(server.console) <= 0 {
+        return failed(&server, mut allocator, "the console could not be filled")
+    }
+    // the host says who came
+    let _ = join(mut stage, 0, goes_on = false) orelse return failed(&server, mut allocator, "the host did not take the player in")
+    if (os::file_size(save) orelse _ { -1 }) >= 0 {
+        return failed(&server, mut allocator, "a save was there before the server was asked to end")
+    }
+    ended(&server, mut allocator, signals::SIG_INT) orelse return
+    goes_on_from(stage, mut allocator, save)        orelse return
+}
+
+fn with_its_reader_gone(stage: *mut Stage, allocator: *mut mem::Allocator) -> Nothing | signals::TestFailed {
+    let save   = path::join(mut allocator, stage.folder, "battle.save")
+    let server = Served.started(mut allocator, stage.exe, save, "") orelse return
+    speak_to(mut stage, &server, mut allocator) orelse return
+    #unsafe c_close(server.console)
+    come_back(mut stage, &server, mut allocator)     orelse return
+    ended(&server, mut allocator, signals::SIG_TERM) orelse return
+    goes_on_from(stage, mut allocator, save)         orelse return
+}
+
+#alloc fn test_a_console_that_takes_nothing_holds_up_no_battle_and_gets_its_lines_in_order() {
+    #alloc at_a_console("full", on_a_full_console)
+}
+
+#alloc fn test_a_server_asked_to_end_with_its_console_full_saves_and_is_gone() {
+    #alloc at_a_console("asked", asked_with_a_full_console)
+}
+
+#alloc fn test_a_reader_that_has_gone_ends_no_server() {
+    #alloc at_a_console("gone", with_its_reader_gone)
+}
