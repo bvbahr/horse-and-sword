@@ -6,7 +6,6 @@ read_if:
   - a player who hears little costs the host too much, or gets the battle too late
 refs:
   - core/net/snapshot.pmr#rationed
-  - core/net/snapshot.pmr#take_acks
 ---
 
 # D-ZQKWEDUTD6SUH5CU What a player's line carries is judged over the whole battle, and what keeps going in vain is rationed

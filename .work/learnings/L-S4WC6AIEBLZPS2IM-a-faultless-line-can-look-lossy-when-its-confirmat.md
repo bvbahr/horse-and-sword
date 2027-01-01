@@ -4,7 +4,7 @@ read_if:
   - you read loss out of missing confirmations
   - you measure what a player's line costs or carries
 refs:
-  - core/net/snapshot.pmr#take_acks
+  - core/net/snapshot.pmr#say_taken
 ---
 
 # L-S4WC6AIEBLZPS2IM A faultless line can look lossy when its confirmations do not all go out
