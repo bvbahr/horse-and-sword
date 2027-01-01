@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -42,7 +42,8 @@ What would show each fault or its absence was written before the runs: gpc21:/op
 - The silent host's line over the controls card: it was so at 720 and 768 rows, not at 1080. Now the card stands clear of it at all three (`deb33257`, pictures looked at).
 - GPT 6.3 astra on the diff: nothing above low (gpc21:/opt/coding/share/horse-and-sword/joins/reviews/joins-r1.md). Of its three low ones the test that a busy machine could fail is mended (`674a9fc4`). Dropped: a window of 540 rows, where the card still meets the line, and a run nobody watches that ends just before a broken way recovers, as both are rare and cost nobody a battle.
 - On `deb33257`: check, check:traps, smoke, save:resume and net:hash (tick 3600 0x38b19e54721abfb7) passed.
+- With main merged in, on `c81b3c63`: check passed; check:traps 663 of 663 and GitHub's Windows run 53097729530 on `208cfa98`, after which only a test's wait and records changed.
 
 ## Harvest
 - [x] decision: when a join counts as a player's word → D-OMHVQ2XRVLKRY5GX, in place of D-SXE6KA5N5FPAX3WO
-- [x] backlog: a host sends a player who gets only the small datagrams more than its budget → recorded on main
+- [x] backlog: a host sends a player who gets only the small datagrams more than its budget → B-TXRQMY3FUNQJB2QY
