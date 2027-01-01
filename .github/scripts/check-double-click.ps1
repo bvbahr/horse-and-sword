@@ -76,7 +76,8 @@ function Start-FromExplorer([string] $program) {
     Start-Sleep -Seconds 1
     [Desk]::Key($enter)
     $name = [IO.Path]::GetFileNameWithoutExtension($program)
-    $process = Wait-Until { Get-Process $name -ErrorAction SilentlyContinue | Select-Object -First 1 } "Enter on $name in Explorer started nothing"
+    # by its path too, or a game somebody plays on the same computer would be taken for it, and ended with the check
+    $process = Wait-Until { Get-Process $name -ErrorAction SilentlyContinue | Where-Object Path -eq $program | Select-Object -First 1 } "Enter on $name in Explorer started nothing"
     $process = Keep-Process $process
     # it stays above the other windows otherwise, over the game's own
     $view.Quit()
