@@ -38,7 +38,7 @@ Out: what the code is and how a host is opened to the internet (U-OEMJQUXPKDAA5J
 ## Next
 Hold: The owner judges the screen on drive-calls/2026-12-31-start-screen (start-screen, early-join, outside-address)
 
-The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). All of PLAN's steps are built and reviewed. The owner is asked about its look and words, what a friend reads who joins before the host has begun, and how the host finds the address outside, on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`start-screen`, `early-join`, `outside-address`). The landing does not wait for the answers, the unit's close does.
+Once `start-screen` is answered: whether the screen that goes on from a saved battle also offers a new code (`--new-code`, f3597d4e), which shuts out whoever has the old line
 
 ## Evidence
 - Step 1: `mise run check` passed on `2ff73eb8` (2026-12-31), with main `c75e3fad` merged in. GPT 6.3 astra found three medium and three low faults, all mended; its reviews lie beside the sheet, in `reviews/`.

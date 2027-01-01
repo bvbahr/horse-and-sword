@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -29,9 +29,15 @@ Out too: clearing the files that keep a player's place (`client/player_key.pmr`)
 B-GHZY7NLQ2EOGQTRZ, from `U-OEMJQUXPKDAA5JMN`.
 
 ## Next
-A coder builds the flag.
+Landed as `f3597d4e`. It closes.
 
 ## Evidence
+On the landed code (`cfc08084`): `mise run check`, `check:traps` (693 of 693), `net:hash`, `save:resume`, smoke (12 PASS), Windows run 53196290448.
+
+- **A new code, and the old line shut out:** the real server and clients, by `joins/trials/shuts-out.sh` on the shelf: the old line refused, the new one seated, also after going on from the older save again. Tests in `core/net/serve_test.pmr`.
+- **Refused where it cannot be meant:** without `--resume` and without `--internet`, `server/main_test.pmr`.
+- **The readme** names the flag and has nobody delete a file.
+- **Review:** astra twice, the second "land"; `joins/reviews/new-code-r1.md` and `-r2.md` on the shelf. Two findings dropped: a folder that cannot be synced after a rename that held, and a second write that fails after the first, which costs the host one new line to send.
 
 ## Harvest
-- [ ] decision: amend D-QWUTR7SHZFE2VKVS, whose consequences have the owner delete the code's file
+- [x] decision: amend D-QWUTR7SHZFE2VKVS, whose consequences have the owner delete the code's file
