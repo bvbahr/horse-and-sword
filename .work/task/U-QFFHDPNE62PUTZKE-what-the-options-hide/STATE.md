@@ -28,8 +28,17 @@ Out: what the words say, which waits for the owner (U-5PVN43U2HC7HESMF). The mou
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The coder mends both, each with its test.
+Land it and close.
 
 ## Evidence
+- **What is held stays the screen's:** the stage owns what a screen has taken and brings it up to each frame, over a wait as over a battle (406865fa). The tests open and close the options over the lookup of an address and over the own host's start; without the mend each fails.
+- **The word of a new place:** a frame counts at most 0.1 s of its time (85c8fbe4). With the old count its test fails at "the word of a new place is gone once the options have closed". Below 10 frames a second the word stays longer than it is set to.
+- **The waits in a round:** the test opens the options after the host that started again has taken the player back, told by that host's port. That an accept of the old host cannot pass for it was read from the code, not seen.
+- **The player's text** says that one line is printed where both addresses are the same.
+- **Review** by GPT 6.3 astra (the shelf's `window/reviews/options-hide-r1.md`): nothing above low, 3 low, all mended.
+- **Checks on 3cb56101:** `mise run check`, `mise run smoke` and `mise run net:hash` passed, the last with the digest as before.
+
+Not tried: a real display, a slow lookup, Windows by hand. In a first round begun from flags a screen takes the mouse buttons and its own keys alone, so a W held as it closes goes on walking, as it did.
 
 ## Harvest
+- [x] learning: the two waits that missed the rule, and why the stage keeps it now (into L-P4JD5OHBVR25WTBW)
