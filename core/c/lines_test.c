@@ -41,6 +41,9 @@ void pmr_lines_test_leave(int64_t stream) {
 
 void pmr_lines_test_shut(int64_t stream) { close((int)stream); }
 
+// A write to `stream` then says there is no room, where it would wait for some.
+void pmr_lines_test_no_wait(int64_t stream) { fcntl((int)stream, F_SETFL, fcntl((int)stream, F_GETFL) | O_NONBLOCK); }
+
 void pmr_lines_test_restore(void) {
 	for (int stream = 1; stream <= 2; stream++) {
 		dup2(kept[stream], stream);

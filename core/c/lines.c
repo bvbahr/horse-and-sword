@@ -6,6 +6,7 @@
 #else
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <time.h>
@@ -64,6 +65,12 @@ static void put(int stream, const uint8_t *bytes, size_t count) {
 	while (count > 0) {
 		ssize_t done = write(stream, bytes, count);
 		if (done < 0 && errno == EINTR) continue;
+		// whoever shares the stream has set it not to wait, so its room is waited for here
+		if (done < 0 && errno == EAGAIN) {
+			struct pollfd room = {stream, POLLOUT, 0};
+			poll(&room, 1, -1);
+			continue;
+		}
 		if (done <= 0) return;
 		bytes += done;
 		count -= (size_t)done;
