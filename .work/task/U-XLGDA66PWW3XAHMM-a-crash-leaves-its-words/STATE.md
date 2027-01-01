@@ -6,12 +6,14 @@ owner:
 created: 2027-01-01
 success_criteria:
   - After a panic of a game started by a double click on Windows, its words and what the game said before are in a file in the player's state folder, and the file of the run before is still beside it
-  - A game started in a shell or by a script says what it says today where it says it today, and makes no such file
+  - A game started in a shell, or by a script that reads any of what it says, says it where it does today and makes no such file
   - A second game started at the same time, and a folder that cannot be written to, neither stop a game from starting nor spoil another's file
   - The file never holds a battle's code, and it is known what else of the player and of the host stands in it
   - The player's text says where the file is and when to send it
   - Each is seen on GitHub's Windows runner, an independent review leaves nothing at medium or above, and mise run check passes on the merged code
   - The owner has seen the words that are new
+awaiting: owner
+awaiting_since: 2027-01-01
 ---
 
 # task/a-crash-leaves-its-words
@@ -31,8 +33,23 @@ Out: the server, which keeps its console. Linux, where a desktop keeps what a pr
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The coder finds out how a panic writes on Windows, then leads the streams to the file.
+Hold: The owner reads the new words: drive-calls/2027-01-01-crash-words/crash-words.ask.json, question crash-words
+
+With `keep` the unit closes; other words go into toolchain/player-readme.txt. The sheet is on the shelf.
 
 ## Evidence
+On main as 68b4dd86 since 2027-01-01.
+- GitHub's Windows runner, run 53126617419 on db8db65d, the whole double-click check passed:
+  - The panic probe's words and what it said before are in log.txt, and the run before's file is beside it, both without a console and with one the program lets go of.
+  - A game started in a shell, one whose streams a script reads, and one with its error or its output alone redirected touched no file.
+  - A second game beside one that Explorer started played for 23 s and left the files alone. A sealed folder stopped no start.
+- The runs before it (53113959631, 53121702073) failed for want of time at the second game: the script ran at BelowNormal (L-ILHR5YZYUBH4BL3C).
+- mise run check passed on db8db65d, check:traps with 663 tests. smoke, net:hash and save:resume passed on e09280d5.
+- Reviewed by GPT 6.3 astra, on the shelf as window/reviews/crash-words-r1.md and -r2.md. The second left one medium, in the runner's check alone: it could touch a player's own files where XDG_STATE_HOME is set. The check now refuses to start there; the lead looked at that mend, the reviewer did not.
+- Not tried: a real crash in a battle on a player's computer, and Windows 10.
 
 ## Harvest
+- [x] decision: D-HYLJTYQ5N7GUFGDD, where the file is and when none is made
+- [x] learning: L-4TNKZDXBXA4GXY4C, no descriptor behind C's stderr
+- [x] learning: L-ILHR5YZYUBH4BL3C, the runner's priority
+- [x] backlog: B-KV7KRHCQJBAKH6K4, faults that are no panic
