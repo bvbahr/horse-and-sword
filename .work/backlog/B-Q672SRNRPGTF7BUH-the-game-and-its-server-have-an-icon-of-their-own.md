@@ -16,3 +16,4 @@ Both programs show the plain picture that Windows gives a program without one: o
 - The look is the owner's: a few drawings to choose from come first.
 - On Windows it goes in with the manifest (toolchain/pack-windows.sh#add_manifest). From U-CT2NBYNVWR5OPFOJ.
 - held: The owner says on a sheet whether an icon is wanted now
+- Asked as program-icon on the shelf's drive-calls/2027-01-01-double-click/double-click.ask.json

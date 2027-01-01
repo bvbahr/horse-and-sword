@@ -11,6 +11,8 @@ success_criteria:
   - A server that was started by a double click and ends with an error keeps its window until its words are read, and one that a script or a shell started never waits
   - Each is seen on GitHub's Windows runner, an independent review leaves nothing at medium or above, and mise run check passes on the merged code
   - The owner has seen it and the words that are new
+awaiting: owner
+awaiting_since: 2027-01-01
 ---
 
 # task/a-double-click-on-windows
@@ -31,7 +33,9 @@ Out: an icon for the programs, which is the owner's (asked with the pictures of 
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-Land it, then ask the owner on a sheet: the words that are new, a line for who helps a player, an icon.
+Hold: The owner judges the new line and answers about an icon on drive-calls/2027-01-01-double-click (enter-words, program-icon)
+
+It is on main (2207303a). With `keep` it closes; other words go into server/main.pmr#hold_window and the runner's check, which looks for the line.
 
 ## Evidence
 The ways were weighed on GitHub's runners with a stand-in program (run 53103488321: Server 2022, Server 2025, Windows 11 on ARM; the shelf's `window/double-click-trial/`). The product's own check, `.github/scripts/check-double-click.ps1`, runs in every Windows run on Server 2025.
