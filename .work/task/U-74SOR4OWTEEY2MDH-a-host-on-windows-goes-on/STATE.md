@@ -30,7 +30,7 @@ Out: macOS; a new address after the network is back (a friend joins again by a n
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-Both have been tried. DESIGN.md holds what is mended and in which steps; step 1 is being built. Step 2 waits for U-3BKRM5JP4FZYRD4R on main.
+DESIGN.md holds what is mended and in which steps. Step 1 and the server's part of step 3 are built; GPT 6.3 astra reviews them and GitHub's Windows run 53082158496 tries them. Step 2, the client's lines, waits for U-3BKRM5JP4FZYRD4R on main, and the client's Windows case comes with it. All of it lands together.
 
 ## Evidence
 - As the game was, text selected in conhost broke a bound in every case, in one of them (nothing to say, then Close) by 27 ms alone: the host stood for 9.7 s (267 ticks not played), 9.3 s and 28.9 s, until the selection was let go; asked to end by Close or taskkill while stuck it was killed after 5 s with no save, by Break or log off it went on for 15 s and more. In Windows Terminal nothing stopped (Windows run 53073088391, on the throwaway branch `a-host-on-windows-trial` at `90fc001f`).
@@ -38,6 +38,7 @@ Both have been tried. DESIGN.md holds what is mended and in which steps; step 1 
 - A host whose address, adapter or route was gone for 12 s met every bound, bound to the address and to all: it lived, ticked, said why, and its player had their own seat back (the same run, and two network namespaces on Linux). The bounds were written before either.
 - With the lines queued, the same text selected in conhost holds up nothing (Windows run 53078569612, on the throwaway branch at `2a9537cf`): the host went on, and its lines came in order once the text was let go; asked to end by Close, taskkill, Break and log off, by a return from `main` and by `os::exit`, it ended 1.05 to 1.2 s after it was asked, with its own exit code, while the writer was inside its write, with a save made 38 to 186 ms after it was asked that a second server went on from.
 - New snapshots come after the network is back, which none of those cases showed: with the host's or the client's address gone for 12 s on Linux, the client showed a tick later than the host's at the return 1.0 s after it, and was 1 and 2 ticks behind the host at 10 s (one run of each, real processes, ticks logged by a throwaway build of `b0055ede`).
+- Step 1 and the server's part of step 3: `mise run check`, the smoke runs, `net:hash` (as before) and `check:traps` passed on `c56d97dc`. The three Linux tests of the real server (a full pipe with a player who goes silent and comes back, SIGINT with the pipe full, a reader that has gone) each fail with the lines printed as before.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
