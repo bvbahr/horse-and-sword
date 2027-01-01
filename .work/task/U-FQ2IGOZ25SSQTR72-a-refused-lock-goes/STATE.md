@@ -17,7 +17,7 @@ On Linux, a player whose options lie on a disk that gives each new file a fixed 
 
 ## Scope
 In: the lock files of the save, the player's key and the options on Linux (`core/save/c/lock.c`, `client/c/choices.c`).
-Out: keeping options, a key or a save on such a disk. Each is refused on purpose, as others may read or change it there: a changed option is not kept, and a join and a host with `--save` do not start, which their texts say. Anything on Windows.
+Out: keeping options, a key or a save on such a disk. Each is refused on purpose, as others may read or change it there: a changed option is not kept, and a join and a host with `--save` do not start. Their texts, which say "Permission denied" and not that the file is another's: no player has met such a disk yet. Anything on Windows.
 
 ## Context & constraints
 - From B-HXHCDLNDYPYPMKSF, found by reading. Some network and FAT mounts give files such an owner; no player has reported it.
@@ -27,9 +27,11 @@ Out: keeping options, a key or a save on such a disk. Each is refused on purpose
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The fault has been seen, and is being mended on branch `a-refused-lock-goes`. Then the review, a Windows run and the landing.
+The mend is built on branch `a-refused-lock-goes`. GPT 6.3 astra reviews it and GitHub's Windows run 53087282830 tries it; then the landing.
 
 ## Evidence
 - As the game was (`d8d7d3e6`), real client and server on a disk where another user owns every file, as on an NFS export that squashes its users (a small FUSE filesystem): after an option was changed the next start was refused for `options.json`, which was not there; with an `options.json` there, the start was refused and went on being refused once the file was deleted. A join and a host with `--save` were refused at the first start already, and left a lock file. On an ordinary folder each of these started. What would disprove the fault was written down before the first run.
+- The same runs with the mend (`2fc2dce5`): after an option was changed the game starts again; with an `options.json` there it is refused, and starts once the file is deleted; a join and a host with `--save` are refused as before. No lock file is left after any of them. `mise run check`, `check:traps`, the smoke runs, `net:hash` and `save:resume` passed. Each new test was seen failing with its fault.
+- Not tried by a test: the removal after a second look that fails, but for the options' shared lock, after a tightening that fails, and after a lock that fails for another reason than a holder.
 
 ## Harvest
