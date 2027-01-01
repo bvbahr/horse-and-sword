@@ -18,8 +18,7 @@ First unpack the whole zip: right-click it and choose "Extract All...". Started 
 find its content.
 
 Then double-click horse-and-sword (horse-and-sword.exe) in the unpacked folder and press Play: a battle opens with you
-in it. F1 shows the controls, Escape the options. To leave, close the window. A second, black window opens beside the
-game and holds what it has to say; closing that one ends the game too.
+in it. F1 shows the controls, Escape the options. To leave, close the window.
 
 Windows does not know who made this program, and may say "Windows protected your PC". Press "More info", then "Run
 anyway".

@@ -89,3 +89,8 @@ system_notices() {
 fill_readme() {
     readme=${readme//@GLIBC@/$glibc}
 }
+
+# Only Windows reads a program's manifest.
+add_manifest() {
+    :
+}
