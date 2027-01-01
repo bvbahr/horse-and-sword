@@ -1,0 +1,38 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR; agent1's lead
+created: 2027-01-01
+success_criteria:
+  - Started by a double click on Windows the game leaves no console window on the screen
+  - Started in PowerShell, Command Prompt or Windows Terminal it still says there what it says today, the shell still waits for it, and a script still reads it
+  - A start that fails is still told to the player, in a box that has the keyboard, and so is a failure in the middle of a battle
+  - A server that was started by a double click and ends with an error keeps its window until its words are read, and one that a script or a shell started never waits
+  - Each is seen on GitHub's Windows runner, an independent review leaves nothing at medium or above, and mise run check passes on the merged code
+  - The owner has seen it and the words that are new
+---
+
+# task/a-double-click-on-windows
+
+## Purpose
+Friends start the game from its icon. Today that opens a black console window beside it, which looks broken to who has never seen one, and closing it ends the game. A server started that way has the opposite fault: its window closes before anybody has read why it could not start.
+
+## Scope
+In: the console of the game and of the server on Windows when they are started from the desktop; the line of the player text about the black window; what the server adds so that its window stays.
+Out: an icon for the programs, which is the owner's (asked with the pictures of this unit). The box on a bare Wayland desktop and the damaged file's name (B-Q3EGQHVZHYEQPWI7). Other words of the messages, which wait for the owner (U-5PVN43U2HC7HESMF).
+
+## Context & constraints
+- From B-2FNZ2PLRVUS2VZDR, and the server's part of B-Q3EGQHVZHYEQPWI7.
+- All that client and server say goes through one queue and a thread that writes it (core/lines, D-MBVPHXXIKLJOEF36). A program that lets its console go has to keep that in order, and what the game says for a helper has to be found somewhere or be known to be lost.
+- The console takes the keyboard from the box of a failed start, and the game once opened behind it (U-IAHDIR6G2A4NV6GU, on GitHub's runner).
+- L-DI6RJMLJKB5A2KNA: under Windows Terminal the window a program finds as its console's is not the one its user sees.
+- The ways there are, to be weighed by what a player sees and not by what is easiest: a manifest that tells Windows 11 to give no console of its own (`consoleAllocationPolicy`, from 24H2 on), letting go of a console nobody else is in (Windows 10 too, with a flash), or a program for the windows subsystem that takes its parent's console (the shell then no longer waits).
+- Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
+
+## Next
+The coder weighs the ways on GitHub's runner with a small program first, then builds the one that holds.
+
+## Evidence
+
+## Harvest
