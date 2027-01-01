@@ -3,10 +3,10 @@
 // material/face/heraldry/bevel/cel shading and a procedural sky dome behind them into an MSAA HDR target, which has a
 // G-buffer for a style with ink, resolved and composited through a fullscreen post-process pass (ink outlines,
 // tonemapping, grading).
-import "std/os"
 import "std/time"
 import "std/vecmath"
 import "vendor/gl"
+import "vendor/sdl3"
 import "../core/lines"
 import "./atmosphere"
 import "./banners"
@@ -31,8 +31,9 @@ pub let GPU_LAG = 4
 // How long a wait for the card goes on before the card is taken for dead: a frame of a second or two on a weak chip and
 // the 11 s for which a first run compiles its shaders stay within it, and a system resets a card that hangs well before.
 let SILENT_S = 20.0
-// How long one look at the card sleeps in its driver at most.
-let LOOK_NS: u64 = 100 * 1000 * 1000
+// The sleep between two looks at the card. Waking this late costs no frame, as more of them are queued behind the one
+// waited for.
+let NAP_NS: u64 = 100 * 1000
 // What one look counts for at most: a machine that slept, or a debugger that held the game, in the middle of one gave the
 // card none of that time.
 let LOOK_COUNTS_S = 1.0
@@ -59,8 +60,8 @@ pub error GlFailed { during: Str, code: u32 }
 // A required active uniform was missing or optimized out of `shader`.
 pub error MissingUniform { shader: Str, name: Str }
 
-// The card `gpu` had not given `missing` of `frame` after `waited_s` seconds of being waited for.
-pub error GpuSilent { gpu: Str, frame: Str, missing: Str, waited_s: int }
+// The card `gpu` had not given what was `awaited` of it after `waited_s` seconds.
+pub error GpuSilent { gpu: Str, awaited: Str, waited_s: int }
 
 pub error RenderError = gl::ShaderFailed | TargetFailed | GlFailed | MissingUniform | GpuSilent | shadow_reader::MissingShadowUniform | blood_pass::MissingBloodUniform
 
@@ -206,7 +207,6 @@ pub own struct Renderer {
     inked:           bool,
     bleeding:        blood_pass::Pass,
     queries:         [GPU_LAG]u32,
-    fences:          [GPU_LAG]?*u8,      // each at the end of what its query times
     frame:           int,
     gpu_name:        Str,                // the card and its driver, as the log says them
 }
@@ -354,7 +354,6 @@ let GROUND_GRID_CELLS = 112
         inked           = inked,
         bleeding        = bleeding,
         queries         = queries,
-        fences          = [GPU_LAG]?*u8(fill = none),
         frame           = 0,
         gpu_name        = gpu_name,
     )
@@ -462,62 +461,56 @@ pub fn upload_blood(r: *Renderer, thrown: *mut blood::Blood) {
 // also what keeps the processor from running ahead of the card, offscreen as in a window.
 pub fn await_earlier_frame(r: *Renderer) -> ?u64 | GpuSilent {
     if r.frame < GPU_LAG then return none
-    let nanos = r.frame_nanos(r.frame % GPU_LAG, "an earlier frame") orelse return
+    let nanos = r.frame_nanos(r.frame % GPU_LAG, "the time of an earlier frame") orelse return
     return some(nanos)
 }
 
-// Waits until the card has done all that was drawn, the frame begun last among it, which `frame` names.
-pub #alloc fn await_drawn(r: *Renderer, frame: Str) -> Nothing | GpuSilent {
+// Waits until the card has done all that was drawn, which `awaited` names.
+pub #alloc fn await_drawn(r: *Renderer, awaited: Str) -> Nothing | GpuSilent {
+    // what is drawn after a frame's query has ended, only a fence stands behind
     let fence = #alloc #unsafe gl::fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0)
-    r.awaited(fence, r.queries[(r.frame - 1) % GPU_LAG], frame) orelse return
+    r.await_card(r.queries[(r.frame - 1) % GPU_LAG], some(fence), awaited) orelse return
     #unsafe gl::delete_sync(fence)
 }
 
-// The card's time of the frame whose query and fence stand at `slot`, once it has done it.
-fn frame_nanos(r: *Renderer, slot: int, frame: Str) -> u64 | GpuSilent {
-    let fence = r.fences[slot]               orelse panic("a frame was drawn without a fence")
-    r.awaited(fence, r.queries[slot], frame) orelse return
+// The card's time of the frame whose query stands at `slot`, once the card has written it.
+fn frame_nanos(r: *Renderer, slot: int, awaited: Str) -> u64 | GpuSilent {
+    r.await_card(r.queries[slot], none, awaited) orelse return
     return gpu_nanos(r.queries[slot])
 }
 
-fn awaited(r: *Renderer, fence: *u8, query: u32, frame: Str) -> Nothing | GpuSilent {
-    if let missing = await_card(fence, query, SILENT_S) {
-        return GpuSilent(gpu = r.gpu_name, frame = frame, missing = missing, waited_s = int(SILENT_S))
+fn await_card(r: *Renderer, query: u32, fence: ?*u8, awaited: Str) -> Nothing | GpuSilent {
+    if not comes_within(query, fence, SILENT_S) {
+        return GpuSilent(gpu = r.gpu_name, awaited = awaited, waited_s = int(SILENT_S))
     }
 }
 
-// Waits until the card has done what stands before `fence` and has written the time of `query`, or says which of the two
-// it had not after `limit_s`. The fence lets the processor sleep until the card is done. A driver that drops a frame's
-// work may count it as done and never write the query, and a read of such a query waits without end, so the card is
-// first asked whether it is written.
-fn await_card(fence: *u8, query: u32, limit_s: f64) -> ?Str {
+// Whether within `limit_s` the card has written `query`, and done all that stands before `fence` if one is given. It is
+// asked and slept by, and never waited for in a call of its driver: a driver may count a frame's work as done and never
+// write its query, whose read then waits without end, and NVIDIA's keeps a core busy as long as it waits for a fence.
+fn comes_within(query: u32, fence: ?*u8, limit_s: f64) -> bool {
     let mut counted_s = 0.0
     loop {
-        let looked   = time::Instant.now()
-        let finished = #unsafe gl::client_wait_sync(fence, gl::SYNC_FLUSH_COMMANDS_BIT, LOOK_NS) != gl::TIMEOUT_EXPIRED
-        if finished {
-            let mut written: u32 = 0
-            #unsafe gl::get_query_objectuiv(query, gl::QUERY_RESULT_AVAILABLE, &mut written)
-            if written != 0 then return none
-            os::sleep(0.001)
+        let looked = time::Instant.now()
+        let mut written: u32 = 0
+        #unsafe gl::get_query_objectuiv(query, gl::QUERY_RESULT_AVAILABLE, &mut written)
+        let passed = if let made = fence {
+            #unsafe gl::client_wait_sync(made, gl::SYNC_FLUSH_COMMANDS_BIT, 0) != gl::TIMEOUT_EXPIRED
+        } else {
+            true
         }
+        if written != 0 and passed then return true
+        #unsafe sdl3::delay_ns(NAP_NS)
         set counted_s += min(looked.elapsed().secs(), LOOK_COUNTS_S)
-        if counted_s >= limit_s {
-            return some(if finished {
-                "its timer query"
-            } else {
-                "its fence"
-            })
-        }
+        if counted_s >= limit_s then return false
     }
 }
 
 // Draws shadows, ground, the blocks of `scene`, which `upload` was given, the blood of `bled` if it is to show, the sky,
 // and the post-process composite into the window's framebuffer. `run_s` is the clock of the run that the bodies of
 // `scene` were posed by, so that the wind in their cloth is the wind that sways them; the flames and the sky go by it too.
-pub #alloc fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, frame_atmo: *atmosphere::FrameAtmosphere, lights: *atmosphere::PointLightUpload, bled: ?*blood::Blood) {
-    let slot  = r.frame % GPU_LAG
-    let query = r.queries[slot]
+pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, frame_atmo: *atmosphere::FrameAtmosphere, lights: *atmosphere::PointLightUpload, bled: ?*blood::Blood) {
+    let query = r.queries[r.frame % GPU_LAG]
     set r.frame += 1
 
     #unsafe gl::begin_query(gl::TIME_ELAPSED, query)
@@ -689,10 +682,6 @@ pub #alloc fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: 
     #unsafe gl::enable(gl::DEPTH_TEST)
 
     #unsafe gl::end_query(gl::TIME_ELAPSED)
-    if let spent = r.fences[slot] {
-        #unsafe gl::delete_sync(spent)
-    }
-    set r.fences[slot] = some(#alloc #unsafe gl::fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0))
     // hands the frame to the GPU now: a window's swap would, but an offscreen one may not, and the query would
     // then also time the GPU's wait for the next frame
     #unsafe gl::flush()
@@ -703,7 +692,7 @@ pub fn drain(r: *mut Renderer, allocator: *mut mem::Allocator) -> Array[u64] | G
     let pending = min(r.frame, GPU_LAG)
     let mut out = Array[u64].with_cap(mut allocator, pending)
     for back in 0..pending {
-        let nanos = r.frame_nanos((r.frame - pending + back) % GPU_LAG, "one of the last frames") orelse return
+        let nanos = r.frame_nanos((r.frame - pending + back) % GPU_LAG, "the time of one of the last frames") orelse return
         mut out.push(mut allocator, nanos)
     }
     set r.frame = 0
@@ -727,11 +716,6 @@ pub fn close(r: own Renderer) {
     r.drawn.delete()
     r.resolved.delete()
     #unsafe gl::delete_queries(#cast(i32, GPU_LAG), &r.queries[0])
-    for fence in r.fences {
-        if let made = fence {
-            #unsafe gl::delete_sync(made)
-        }
-    }
     #unsafe forget(own r)
 }
 
