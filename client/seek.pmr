@@ -1,5 +1,7 @@
 // Finds the address of a host the player joins by its name. The system's lookup holds up whoever asks it, for many
-// seconds where no network answers, so a thread of its own asks and the window lives on.
+// seconds where no network answers, so a thread of its own asks and the window lives on. A run has one such thread: a
+// lookup cannot be called off, so a name asked for while the system still looks for the last one waits for that, and a
+// second thread for those seconds is not worth having.
 //
 // A name that gave no address is asked for again whatever the system said of it: a machine that has just started, or
 // has lost its network for a moment, knows no name, and the system may then say there is no such name, as it does of a
@@ -7,6 +9,7 @@
 // when it would have given up on a host that does not answer.
 import "std/thread"
 import "std/time"
+import "std/utf8"
 import "../core/net/content" as net_content
 import "../core/net/udp"
 import "./card"
@@ -16,92 +19,214 @@ import "./served"
 import "./silence"
 import "./stage"
 
-pub error SeekError = served::JoinUnanswered | field::Told | stage::ShowError | card::CardFailed
+pub error SeekError = served::JoinUnanswered | stage::ShowError | card::CardFailed
 
-struct Desk {
-    name:    Str,
-    room:    mem::Arena,   // what an answer is made in, good until the name is asked for again
-    asks:    thread::Channel[int],
-    answers: thread::Channel[u32 | udp::LookupError],
+// The most bytes of a name the system is asked for, which is the most DNS has.
+let NAME_MOST = 253
+// The most bytes kept of why a name gave no address: the program's words for it, and a hundred of the system's.
+let WHY_MOST = 133
+
+// What the thread that asks the system shares with the program. It is made once, as the run starts, and is never emptied,
+// as the thread may still be at a name that is waited for no more.
+pub struct Desk {
+    guard:   thread::Mutex,
+    newer:   thread::Condvar,    // that there is a newer request
+    asks:    *fn(*mut mem::Allocator, Str) -> u32 | udp::LookupError,
+    running: bool,               // whether the thread has been started, which only the program looks at
+    // under the guard
+    newest:     int,             // the number of the newest request, 0 before the first
+    name:       [NAME_MOST]u8,   // of the newest request
+    length:     int,
+    answered:   int,             // the number of the request the answer is to, 0 before the first
+    address:    ?u32,
+    why:        [WHY_MOST]u8,    // where there is no address
+    why_length: int,
 }
 
-fn work(mut desk: Desk) -> int {
-    for _ in desk.asks {
-        mut desk.room.free_all()
-        let mut allocator = mut desk.room.allocator()
-        desk.answers.send(udp::lookup(&mut allocator, desk.name))
+// What the thread is started with.
+struct Job {
+    desk: *mut Desk,
+    room: mem::Arena,   // what one answer is made in
+}
+
+// What the system said of a name.
+struct Answer {
+    address: ?u32,
+    why:     Str,
+}
+
+// A desk in `keep`'s memory at which `asks` is asked for the address of each name.
+pub fn open_desk(keep: *mut mem::Allocator, asks: *fn(*mut mem::Allocator, Str) -> u32 | udp::LookupError) -> *mut Desk {
+    // of the allocator's memory, for it must stay put, as what threads wait on cannot be moved once made: it is made of
+    // zeros, which say that no name has been asked for
+    let mut desk = #unsafe mem::alloc_zeroed[Desk](mut keep, 1)
+    set desk.asks    = asks
+    set desk.address = none
+    return desk
+}
+
+// Starts the thread, if the run has none yet.
+#alloc fn start_thread(desk: *mut Desk) {
+    if desk.running {
+        return
     }
-    return 0
+    set desk.running = true
+    let mut room  = #alloc mem::Arena.create(1 * mem::MB, name = "lookup")
+    let own asker = #alloc thread::spawn(work, Job(desk = desk, room = room))
+    // a lookup cannot be called off, and a player who gives up does not wait for its end
+    thread::detach(own asker)
+}
+
+fn work(mut job: Job) -> int {
+    let mut desk  = job.desk
+    let mut taken = 0   // the number of the last request taken up
+    let mut name  = [NAME_MOST]u8(fill = 0)
+    loop {
+        mut job.room.free_all()
+        let mut allocator = mut job.room.allocator()
+        let own held      = desk.guard.lock()
+        while desk.newest == taken {
+            desk.newer.wait(&held)
+        }
+        set taken  = desk.newest
+        let length = desk.length
+        for at in 0..length {
+            set name[at] = desk.name[at]
+        }
+        thread::unlock(own held)
+        // not under the guard: the system can take long, and the next name must not wait to be written
+        let found = desk.asks(&mut allocator, Str.from_bytes(name.slice(0, length)))
+        publish(mut desk, taken, found, &mut allocator)
+    }
+}
+
+// Lays out on the desk what the system said, `found`, of request `number`.
+fn publish(desk: *mut Desk, number: int, found: u32 | udp::LookupError, scratch: *mut mem::Allocator) {
+    let mut address: ?u32 = none
+    let why = if let at = found {
+        set address = some(at)
+        ""
+    } else err {
+        utf8::truncate(fmt(mut scratch, "${err}").as_str(), WHY_MOST)
+    }
+    let own held = desk.guard.lock()
+    // a newer name has been asked for meanwhile, and the answer to this one is nobody's
+    if number == desk.newest {
+        set desk.answered = number
+        set desk.address  = address
+        for at, byte in why.as_bytes() {
+            set desk.why[at] = byte
+        }
+        set desk.why_length = why.len()
+    }
+    thread::unlock(own held)
+}
+
+// Asks for the address of `name` and gives the request's number; none for a name longer than any has, which the system
+// is not asked for. It never waits for the system.
+fn ask(desk: *mut Desk, name: Str) -> ?int {
+    if name.len() > NAME_MOST then return none
+    let own held = desk.guard.lock()
+    for at, byte in name.as_bytes() {
+        set desk.name[at] = byte
+    }
+    set desk.length = name.len()
+    set desk.newest += 1
+    let number = desk.newest
+    thread::unlock(own held)
+    desk.newer.notify_one()
+    return some(number)
+}
+
+// What the system said of request `number`, once it has, its words in `allocator`'s memory.
+fn answer(desk: *mut Desk, number: int, allocator: *mut mem::Allocator) -> ?Answer {
+    let own held          = desk.guard.lock()
+    let mut said: ?Answer = none
+    // an answer to an older request is nobody's
+    if desk.answered == number {
+        set said = some(Answer(address = desk.address, why = clone(mut allocator, Str.from_bytes(desk.why.slice(0, desk.why_length)))))
+    }
+    thread::unlock(own held)
+    return said
 }
 
 struct Seek {
-    asks:    thread::Channel[int],
-    answers: thread::Channel[u32 | udp::LookupError],
+    name:    Str,
+    request: ?int,               // the number of the request the system is at; none while it is at none
     began:   time::Instant,
     waiting: silence::Silence,   // how long the player has waited, in the client's seconds
     retry:   retry::Retry,
-    due_s:   ?f64,               // the wait at which the name is asked for again; none while the system is at it
-    why:     Str,                // what the system last said is why there is no address
+    due_s:   ?f64,               // the wait at which the name is asked for again; none while it is not to be
+    why:     String,             // what the system last said is why there is no address, each in the room of the one before
 }
 
-#alloc fn Seek.start(allocator: *mut mem::Allocator, name: Str, net: *net_content::Net) -> Seek {
-    let asks    = thread::Channel[int].make(mut allocator, 1)
-    let answers = thread::Channel[u32 | udp::LookupError].make(mut allocator, 1)
-    let mut room  = #alloc mem::Arena.create(1 * mem::MB, name = "lookup")
-    let own asker = #alloc thread::spawn(work, Desk(name = name, room = room, asks = asks, answers = answers))
-    // a lookup cannot be called off, and a player who gives up does not wait for its end
-    thread::detach(own asker)
-    asks.send(0)
-    return Seek(
-        asks    = asks,
-        answers = answers,
+#alloc fn Seek.start(desk: *mut Desk, allocator: *mut mem::Allocator, name: Str, net: *net_content::Net) -> Seek {
+    #alloc start_thread(mut desk)
+    let mut words = String.with_cap(mut allocator, WHY_MOST)
+    mut words.push_str(mut allocator, "the system has not said whether it knows the name")
+    let mut seek = Seek(
+        name    = name,
+        request = mut desk.ask(name),
         began   = time::Instant.now(),
         waiting = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0),
         retry   = retry::Retry.of(net),
         due_s   = none,
-        why     = "the system has not said whether it knows the name",
+        why     = words,
     )
+    if seek.request == none {
+        mut seek.tell(mut allocator, fmt(mut allocator, "${udp::NoSuchName()}").as_str())
+    }
+    return seek
 }
 
-// The address, once the system has said it, after which there is no more to ask. Why it has none is told once in the
-// log for as long as it stays the same.
-fn step(seek: *mut Seek, allocator: *mut mem::Allocator, scratch: *mut mem::Allocator) -> ?u32 {
+// Goes by `why` there is no address from here on, which the log gets once for as long as it stays the same. It is
+// WHY_MOST bytes at the most, so a wait of hours takes no more of `allocator`'s memory than its first answer.
+fn tell(seek: *mut Seek, allocator: *mut mem::Allocator, why: Str) {
+    if why != seek.why {
+        mut seek.why.clear()
+        mut seek.why.push_str(mut allocator, why)
+        eprintln("client: ${why}")
+    }
+}
+
+// The address, once the system has said it, after which there is no more to ask.
+fn step(seek: *mut Seek, desk: *mut Desk, allocator: *mut mem::Allocator, scratch: *mut mem::Allocator) -> ?u32 {
     mut seek.waiting.listen(seek.began.elapsed().secs())
     let waited_s = seek.waiting.silent_s
-    if let answer = seek.answers.try_recv() {
-        let address = answer orelse err {
-            let why = fmt(mut scratch, "${err}")
-            if why != seek.why {
-                set seek.why = clone(mut allocator, why)
-                eprintln("client: ${why}")
-            }
+    if let number = seek.request {
+        if let said = mut desk.answer(number, mut scratch) {
+            set seek.request = none
+            if let address = said.address then return some(address)
+            mut seek.tell(mut allocator, said.why)
             set seek.due_s = some(seek.retry.next_s(waited_s))
-            return none
         }
-        seek.asks.close()
-        return address
-    }
-    if let due_s = seek.due_s and waited_s >= due_s {
-        set seek.due_s = none
-        seek.asks.send(0)
+    } else if let due_s = seek.due_s and waited_s >= due_s {
+        set seek.due_s   = none
+        set seek.request = mut desk.ask(seek.name)
     }
     return none
 }
 
-// The address of the host called `name`, or none if the player closed the window first. A run someone watches shows them
-// the `watched` field meanwhile.
-#alloc pub fn address(on_stage: *mut stage::Stage, name: Str, net: *net_content::Net, watched: ?field::Field, scratch: *mut mem::Arena) -> ?u32 | SeekError {
+// Waits at `desk` for the address of the host called `name`, which `found` gets, and says how the wait ended. A run
+// someone watches shows them the `watched` field meanwhile.
+#alloc pub fn address(desk: *mut Desk, on_stage: *mut stage::Stage, name: Str, net: *net_content::Net, watched: ?field::Field, scratch: *mut mem::Arena, found: *mut ?u32) -> field::End | SeekError {
     eprintln("client: looking up ${name}")
     let give_up_s = f64(net.session.join_give_up_ms) / 1000.0
-    let mut seek        = #alloc Seek.start(mut on_stage.keep, name, net)
-    let mut found: ?u32 = none
-    let _ = #alloc field::wait(some(on_stage), watched, field::Wanted.Address, mut scratch, { mut words =>
-        set found    = mut seek.step(mut on_stage.keep, mut words)
+    let mut round = mut on_stage.round.allocator()
+    let mut seek  = #alloc Seek.start(mut desk, &mut round, name, net)
+    let mut gave_up: ?served::JoinUnanswered = none
+    let end = #alloc field::End.wait(some(on_stage), watched, field::Wanted.Address, mut scratch, { mut words =>
+        set *found   = mut seek.step(mut desk, &mut round, mut words)
         let waited_s = seek.waiting.silent_s
-        if found == none and watched == none and waited_s >= give_up_s {
-            return served::JoinUnanswered(waited_s = waited_s, why = seek.why)
+        if *found != none {
+            field::Step.Done
+        } else if watched == none and waited_s >= give_up_s {
+            set gave_up = some(served::JoinUnanswered(waited_s = waited_s, why = seek.why.as_str()))
+            field::Step.Done
+        } else {
+            field::Step.Waits(for_s = waited_s, reason = seek.why.as_str(), why = none)
         }
-        if found == none then field::Step.Waits(for_s = waited_s, reason = seek.why, why = none) else field::Step.Done
     }) orelse return
-    return found
+    if let err = gave_up then return err
+    return end
 }

@@ -620,7 +620,9 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPE
                 print("shadow maps: blocks\\n  map 1: 7 / 9\\n  map 2: 8 / 9\\nmost blocks: 9", flush=True)
                 raise SystemExit(0)
 
-        if scenario == "render_gate_command":
+        if args == ["--frames=1"]:
+            print("client: first snapshot", flush=True)
+        elif scenario == "render_gate_command":
             print("shadow maps: blocks\\n  map 1: 7 / 9\\n  map 2: 8 / 9\\n  map 3: 1 / 9\\nmost blocks: 9", flush=True)
         elif scenario == "render_gate_spectate":
             print("shadow maps: blocks\\n  map 1: 7 / 9\\nmost blocks: 9", flush=True)
@@ -2613,6 +2615,7 @@ class SmokeRunCliTests(unittest.TestCase):
             "render_gate_melee",
             "render_gate_command",
             "render_bench",
+            "lone_flag",
         )
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
             has_build = os.path.join(td, "build")
@@ -2623,7 +2626,7 @@ class SmokeRunCliTests(unittest.TestCase):
             ext_parent = os.path.join(td, "external-resume-parent")
             os.mkdir(ext_parent)
 
-            # 1) Full 11-part passing run: ephemeral --port 0, all 11 XDG_STATE_HOME dirs and 5 key_files
+            # 1) Full 12-part passing run: ephemeral --port 0, all 12 XDG_STATE_HOME dirs and 5 key_files
             # strictly inside a single $HAS_OUT/smoke-run.XXXXXX (including nested smoke-resume.YYYYYY),
             # ambient SMOKE_RESUME_PARENT overridden, LP_NUM_THREADS capped, exact server/client argvs,
             # all X11 sockets cleaned up, zero leftovers.
@@ -2652,14 +2655,14 @@ class SmokeRunCliTests(unittest.TestCase):
             srv_recs = [r for r in records if r["kind"] == "server"]
             cli_recs = [r for r in records if r["kind"] == "client"]
             self.assertEqual(len(srv_recs), 7, srv_recs)
-            self.assertEqual(len(cli_recs), 13, cli_recs)
+            self.assertEqual(len(cli_recs), 14, cli_recs)
             self.assertTrue(all(r["port_arg"] == "0" for r in srv_recs if not (r["hosting"] == "strike_apart" and r["resume"])), srv_recs)
-            self.assertEqual([r["lp"] for r in records], [expected_lp] * 20, records)
+            self.assertEqual([r["lp"] for r in records], [expected_lp] * 21, records)
 
             canon_out = os.path.realpath(has_out)
             run_prefix = os.path.join(canon_out, "smoke-run.")
             xdg_dirs = {r["xdg"] for r in records}
-            self.assertEqual(len(xdg_dirs), 11, xdg_dirs)
+            self.assertEqual(len(xdg_dirs), 12, xdg_dirs)
             runner_xdg_dirs: set[str] = set()
             resume_xdg_dirs: set[str] = set()
             run_roots: set[str] = set()
@@ -2684,7 +2687,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     run_roots.add(os.path.dirname(parent_dir))
                 else:
                     self.fail(f"unexpected XDG_STATE_HOME outside nested private run_dir: {xdg!r}")
-            self.assertEqual(len(runner_xdg_dirs), 10, runner_xdg_dirs)
+            self.assertEqual(len(runner_xdg_dirs), 11, runner_xdg_dirs)
             self.assertEqual(len(resume_xdg_dirs), 1, resume_xdg_dirs)
             self.assertEqual(len(run_roots), 1, run_roots)
             run_root = next(iter(run_roots))
@@ -2841,6 +2844,7 @@ class SmokeRunCliTests(unittest.TestCase):
                 ("--scenario", "render_gate_melee", "--bench", "--warmup", "0", "--frames", "120", *small),
                 ("--scenario", "render_gate_command", "--bench", "--warmup", "0", "--frames", "60", *small),
                 ("--scenario", "render_bench", "--frames", "5"),
+                ("--frames=1",),
                 ("--scenario", "render_gate", "--join", "127.0.0.1:<PORT>/<CODE>", "--frames", "100000"),
                 (
                     "--scenario",
@@ -2956,7 +2960,7 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
 
             records = self._load_stub_records(rec_dir)
-            self.assertEqual(len(records), 20, records)
+            self.assertEqual(len(records), 21, records)
             join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)(?:/c0de[0-9a-f]{26})?\Z")
             joined_seen = 0
             for r in records:
@@ -3075,6 +3079,7 @@ class SmokeRunCliTests(unittest.TestCase):
             "render_gate_melee",
             "render_gate_command",
             "render_bench",
+            "lone_flag",
         )
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
             co = os.path.join(td, "checkout")
@@ -3266,7 +3271,7 @@ class SmokeRunCliTests(unittest.TestCase):
                         self.assertIn("usage:", res.stdout)
 
             # 2) Valid `mise run smoke -- --jobs=4` runs build/server then build/client (both with MISE_TASK_* unset),
-            # runs all 11 parts to PASS, leaves only ["client", "server"] in $HAS_OUT, and leaks zero PIDs.
+            # runs all 12 parts to PASS, leaves only ["client", "server"] in $HAS_OUT, and leaks zero PIDs.
             with self.subTest(case="valid_mise_run_smoke"):
                 valid_build = os.path.join(td, "valid-build")
                 os.mkdir(valid_build)
@@ -3289,7 +3294,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     self.assertIn(f"PASS {name}", res.stdout, res)
                 self.assertEqual(sorted(os.listdir(valid_out)), ["client", "server"])
                 recs = self._load_stub_records(rec_dir)
-                self.assertEqual(len(recs), 20, recs)
+                self.assertEqual(len(recs), 21, recs)
                 self.assertTrue(all(r["mise_task_name"] is None and r["mise_task_file"] is None for r in recs), recs)
 
             # 3) Build failure (build/server exiting 7) exits 7 without running build/client or smoke_run.py.
