@@ -1,0 +1,295 @@
+import "std/os"
+import "std/thread"
+import "std/time"
+
+// The streams stand on pipes of one page that the test holds (c/lines_test.c), so that when a line is taken is the
+// test's to say. Nothing is asserted while they do: a failure would be written into a pipe.
+#c_source("c/lines_test.c")
+
+#link("pmr_lines_test_stand")   extern fn c_stand(together: int)
+#link("pmr_lines_test_read")    extern fn c_read(stream: int, into: *mut u8, capacity: int, wait_ms: int) -> int
+#link("pmr_lines_test_leave")   extern fn c_leave(stream: int)
+#link("pmr_lines_test_shut")    extern fn c_shut(stream: int)
+#link("pmr_lines_test_no_wait") extern fn c_no_wait(stream: int)
+#link("pmr_lines_test_restore") extern fn c_restore()
+
+// how long a pipe may be quiet before what was awaited on it is given up
+let QUIET_MS = 3000
+// enough lines to fill the pipe and the queue several times over
+let MANY      = 300000
+let MANY_LAST = "line 299999\n"
+let LEFT_OUT  = "(lines left out for want of room: "
+
+// What comes on `stream` until it ends with `end` or is `enough` bytes long; all that came, if neither happens.
+#alloc fn read_to(stream: int, allocator: *mut mem::Allocator, end: Str, enough: int = 512 * 1024) -> Str {
+    let mut got   = String.with_cap(mut allocator, 512 * 1024)
+    let mut chunk = [4096]u8(fill = 0)
+    while not got.as_str().ends_with(end) and got.len() < enough {
+        let count = #unsafe c_read(stream, &mut chunk[0], chunk.len(), QUIET_MS)
+        if count == 0 {
+            break
+        }
+        for i in 0..count {
+            mut got.push(mut allocator, chunk[i])
+        }
+    }
+    return got.as_str()
+}
+
+#alloc fn test_each_line_goes_to_its_stream_with_a_newline() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    #unsafe c_stand(0)
+    say("one ${1}")
+    say_out("two")
+    say("three")
+    let errors = #alloc read_to(2, &mut allocator, "three\n")
+    let out    = #alloc read_to(1, &mut allocator, "two\n")
+    #unsafe c_restore()
+    assert(errors == "one 1\nthree\n", "standard error got '${errors}'")
+    assert(out == "two\n", "standard output got '${out}'")
+}
+
+#alloc fn test_the_two_streams_keep_their_order() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    #unsafe c_stand(1)
+    for n in 0..200 {
+        say("${n} error")
+        say_out("${n} output")
+    }
+    let got = #alloc read_to(1, &mut allocator, "199 output\n")
+    #unsafe c_restore()
+    let came = got.lines_collect(&mut allocator)
+    assert(came.len() == 400, "${came.len()} lines came of 400")
+    for n in 0..200 {
+        assert(came[2 * n] == fmt(&mut allocator, "${n} error"), "line ${2 * n} of both is '${came[2 * n]}'")
+        assert(came[2 * n + 1] == fmt(&mut allocator, "${n} output"), "line ${2 * n + 1} of both is '${came[2 * n + 1]}'")
+    }
+}
+
+fn say_many(done: *thread::AtomicInt) {
+    for n in 0..MANY {
+        say("line ${n}")
+    }
+    done.store(1)
+}
+
+#alloc fn test_saying_never_waits_and_the_lines_left_out_are_counted_where_they_are_missing() {
+    let mut arena     = #alloc mem::Arena.create(32 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let done = thread::AtomicInt(0)
+    #unsafe c_stand(0)
+    let own sayer = #alloc thread::spawn(say_many, &done)
+    // nobody reads, and all the lines are said all the same
+    for _ in 0..QUIET_MS {
+        if done.load() != 0 {
+            break
+        }
+        os::sleep(0.001)
+    }
+    let kept_waiting = done.load() == 0
+
+    // enough is read for there to be room again, and one more line is said
+    let head = if kept_waiting then "" else #alloc read_to(2, &mut allocator, "after\n", enough = 16 * 1024)
+    if not kept_waiting {
+        say("after")
+    }
+    let last = if kept_waiting then MANY_LAST else "after\n"
+    // more than all that was said: a saying that waited is done only once all of it is read, and the join waits for it
+    let rest = #alloc read_to(2, &mut allocator, last, enough = 8 * 1024 * 1024)
+    thread::join(own sayer)
+    #unsafe c_restore()
+    assert(not kept_waiting, "saying waited for a pipe that nobody read")
+
+    let mut due     = 0       // the number of the line that comes next
+    let mut counted = false   // whether the line before was a count
+    let mut gaps    = 0
+    let mut ended   = false
+    for line in fmt(&mut allocator, "${head}${rest}").lines_collect(&mut allocator) {
+        assert(not ended, "'${line}' came after the line said last")
+        if let cut = line.split_once(LEFT_OUT) {
+            assert(not counted, "one gap was told twice, the second time by '${line}'")
+            let words = cut.after.split_once(")")   orelse panic("a count without its end: '${line}'")
+            set due += str::parse_int(words.before) orelse panic("no count in '${line}'")
+            set counted = true
+            set gaps += 1
+        } else if line == "after" {
+            assert(due == MANY, "the line said after the others came at line ${due} of ${MANY}")
+            set ended = true
+        } else {
+            assert(line == fmt(&mut allocator, "line ${due}"), "line ${due} was due and '${line}' came")
+            set due += 1
+            set counted = false
+        }
+    }
+    assert(ended and gaps > 0, "the line said after came: ${ended}, gaps told: ${gaps}")
+}
+
+#alloc fn test_a_line_is_taken_whole_or_not_at_all() {
+    let mut arena     = #alloc mem::Arena.create(8 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    // the longest line a record takes has its length, its stream and its newline beside it
+    let most    = #unsafe c_record() - 5
+    let longest = str::repeat("x", &mut allocator, most)
+    let longer  = str::repeat("y", &mut allocator, most + 1)
+    let report  = fmt(&mut allocator, "first\n${longer}\nlast")
+    let filling = str::repeat("z", &mut allocator, LONG)
+    #unsafe c_stand(0)
+    say("before")
+    // once it has come, the queue is empty, and has all the room there is for the line too long
+    let before = #alloc read_to(2, &mut allocator, "before\n")
+    say(longer)
+    say("between")
+    let around = #alloc read_to(2, &mut allocator, "between\n")
+    say(longest)
+    let whole = #alloc read_to(2, &mut allocator, "x\n")
+    // behind a line the writer is held with and one that waits in the queue, two lines too long are one gap
+    say(filling)
+    say("waiting")
+    say(longer)
+    say(longer)
+    say("after")
+    let gap = #alloc read_to(2, &mut allocator, "after\n")
+    say_report(report)
+    let reported = #alloc read_to(2, &mut allocator, "last\n")
+    #unsafe c_restore()
+    assert(before == "before\n", "first came '${before}'")
+    assert(around == fmt(&mut allocator, "${LEFT_OUT}1)\nbetween\n"), "for the line too long came ${around.len()} bytes")
+    assert(whole == fmt(&mut allocator, "${longest}\n"), "of the longest line came ${whole.len()} bytes")
+    assert(gap == fmt(&mut allocator, "${filling}\nwaiting\n${LEFT_OUT}2)\nafter\n"), "behind a held writer came ${gap.len()} bytes")
+    assert(reported == fmt(&mut allocator, "first\n${LEFT_OUT}1)\nlast\n"), "of the report with a line too long came ${reported.len()} bytes")
+}
+
+// Longer than the pipe takes, so the writer is still writing it until most of it is read.
+let LONG = 3 * 4096
+
+// Reads the one long line, a while after it was said: the count of bytes.
+fn read_late(begun: *thread::AtomicInt) -> int {
+    os::sleep(0.2)
+    begun.store(1)
+    let mut chunk = [4096]u8(fill = 0)
+    let mut total = 0
+    while total < LONG + 1 {
+        let count = #unsafe c_read(2, &mut chunk[0], chunk.len(), QUIET_MS)
+        if count == 0 {
+            break
+        }
+        set total += count
+    }
+    return total
+}
+
+#alloc fn test_finish_waits_for_the_line_being_written() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let long  = str::repeat("z", &mut allocator, LONG)
+    let begun = thread::AtomicInt(0)
+    #unsafe c_stand(0)
+    say(long)
+    let own reader = #alloc thread::spawn(read_late, &begun)
+    finish()
+    let came_back_early = begun.load() == 0
+    let total           = thread::join(own reader)
+    #unsafe c_restore()
+    assert(not came_back_early, "finish came back before anything was read of a line the pipe cannot hold")
+    assert(total == LONG + 1, "${total} bytes came of ${LONG + 1}")
+}
+
+#alloc fn test_finish_does_not_wait_for_a_console_that_takes_nothing() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let long = str::repeat("z", &mut allocator, LONG)
+    #unsafe c_stand(0)
+    say(long)
+    let asked = time::Instant.now()
+    finish()
+    let took = asked.elapsed().secs()
+    let _ = #alloc read_to(2, &mut allocator, "z\n")
+    #unsafe c_restore()
+    assert(took >= 0.9 and took < 2.5, "finish took ${took} s with nobody reading")
+}
+
+// A report of lines of some 300 KB: many times a record, and less than the queue holds.
+fn long_report(allocator: *mut mem::Allocator) -> Str {
+    let mut report = String.with_cap(mut allocator, 512 * 1024)
+    let mut nth    = 0
+    while report.len() <= 300 * 1024 {
+        mut report.push_str(mut allocator, fmt(mut allocator, "fighter ${nth} of the report\n"))
+        set nth += 1
+    }
+    return report.as_str()
+}
+
+// A quarter of a frame at 60 Hz. Saying a report is to cost a battle no frame, and copying 300 KB into the queue takes
+// well under this. The quickest of three is held to it: a busy machine may put the thread aside in any one of them,
+// where a wait would be in each.
+let NO_TIME_S = 0.004
+
+#alloc fn test_a_report_longer_than_a_record_comes_whole_to_a_console_that_is_read() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let report = long_report(&mut allocator)
+    #unsafe c_stand(0)
+    let own sayer = #alloc thread::spawn(say_report, report)
+    // the report's own last newline and the one that ends what is said
+    let got = #alloc read_to(2, &mut allocator, "\n\n")
+    thread::join(own sayer)
+    #unsafe c_restore()
+    assert(got == fmt(&mut allocator, "${report}\n"), "${got.len()} bytes came of ${report.len() + 1}")
+}
+
+#alloc fn test_saying_a_report_to_a_console_that_takes_nothing_takes_no_time() {
+    let mut arena     = #alloc mem::Arena.create(8 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let report = long_report(&mut allocator)
+    #unsafe c_stand(0)
+    let mut quickest = 1000.0
+    for _ in 0..3 {
+        let asked = time::Instant.now()
+        say_report(report)
+        let took = asked.elapsed().secs()
+        if took < quickest {
+            set quickest = took
+        }
+    }
+    // all of it is read before the streams go back
+    say("said")
+    let _ = #alloc read_to(2, &mut allocator, "\nsaid\n", enough = 2 * 1024 * 1024)
+    #unsafe c_restore()
+    assert(quickest < NO_TIME_S, "saying a report took ${quickest} s with nobody reading")
+}
+
+// Whoever shares a stream may have set it not to wait, and a write to it then says there is no room instead.
+#alloc fn test_a_stream_set_not_to_wait_gets_its_lines_whole_once_there_is_room() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let long = str::repeat("z", &mut allocator, LONG)
+    #unsafe c_stand(0)
+    #unsafe c_no_wait(2)
+    say(long)
+    say("after")
+    // the writer has found the pipe full long before anything is read of it
+    os::sleep(0.2)
+    let got = #alloc read_to(2, &mut allocator, "after\n")
+    #unsafe c_restore()
+    assert(got == fmt(&mut allocator, "${long}\nafter\n"), "${got.len()} bytes came of ${LONG + 7}")
+}
+
+// A test that the program does not end on a reader that has gone, nor on a handle that is shut.
+#alloc fn test_a_stream_that_takes_nothing_ends_neither_the_program_nor_the_other() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    #unsafe c_stand(0)
+    #unsafe c_leave(2)
+    say("to a reader that has gone")
+    say_out("first")
+    let first = #alloc read_to(1, &mut allocator, "first\n")
+    #unsafe c_shut(2)
+    say("to a handle that is shut")
+    say_out("second")
+    let second = #alloc read_to(1, &mut allocator, "second\n")
+    finish()
+    #unsafe c_restore()
+    assert(first == "first\n" and second == "second\n", "standard output got '${first}' then '${second}'")
+}
