@@ -1,0 +1,2221 @@
+// How a wait and a battle end in a window: by its being closed, and by the key or the button that goes back, with what
+// the player was told of why there is no battle. These run in SDL's offscreen window, which needs no display and is
+// Linux's alone, and push their events as the window system would.
+import "std/os"
+import "std/thread"
+import "std/time"
+import "vendor/sdl3"
+import "../core/net/content" as net_content
+import "../core/net/serve"
+import "../core/net/udp"
+import "../core/save/lock"
+import "../core/shapes/bodies"
+import "./atmosphere"
+import "./banners"
+import "./blood"
+import "./bodies" as client_bodies
+import "./card"
+import "./choices"
+import "./clipboard"
+import "./crosshair"
+import "./faces"
+import "./felt"
+import "./field"
+import "./look"
+import "./pose"
+import "./prompt"
+import "./render"
+import "./seek"
+import "./served"
+import "./sides"
+import "./stage"
+import "./style"
+import "./terrain"
+import "./ui/draw"
+import "./ui/font"
+import "./ui/hud"
+import "./ui/notice"
+import "./ui/options" as options_screen
+
+// SDL's push, bound here without `#alloc`, so that a thread of a test's own may press: what it takes is SDL's memory.
+#link("SDL_PushEvent") extern fn post_event(event: *mut sdl3::Event) -> bool
+
+// Pushes an event into SDL's queue as the window system would: the window being closed, or a key going down.
+fn push(kind: u32, key: i32) {
+    let mut event = sdl3::Event.new()
+    set event.raw[0] = u64(kind)
+    set event.raw[3] = u64(#cast(u32, key))
+    assert(#unsafe post_event(&mut event), "SDL takes no event")
+}
+
+// SDL's way to have the window's thread do something as it takes its events, between two of its frames.
+#link("SDL_RunOnMainThread") extern fn run_on_window_thread(job: *#unsafe fn(*u8), data: *u8, wait: bool) -> bool
+
+// What the window's thread last answered: 0 while it has not, 1 for no, 2 for yes. One thread asks at a time, and each
+// test has a process of its own.
+let ANSWER = thread::AtomicInt(0)
+
+// A wait that only a fault makes this long.
+let FAULT_S: f64 = 60.0
+
+// Whether the window held the mouse when its thread last found the player told of a silent host.
+let MOUSE_HELD = thread::AtomicBool(false)
+
+// What is asked of the window's thread, which alone may look at the stage `data` while it draws: whether a wait is on it
+// with nothing told yet, whether the wait's notice is there, whether it is the wait for the first snapshot of a host that
+// has taken the player in, whether a battle's frames are on it, whether the host has been silent for so long that the
+// player is told, and whether the options are open.
+fn nothing_told(data: *u8) {
+    answer(screen_of(data).behind as options_screen::Behind.NotYet)
+}
+
+fn notice_up(data: *u8) {
+    answer(screen_of(data).behind as options_screen::Behind.KeptOut)
+}
+
+fn waits_taken_in(data: *u8) {
+    let behind = screen_of(data).behind
+    answer(((behind as options_screen::Behind.NotYet) or (behind as options_screen::Behind.KeptOut)) and TAKEN_IN.load() > 0)
+}
+
+fn battle_up(data: *u8) {
+    answer(battle_drawn(data))
+}
+
+fn battle_drawn(data: *u8) -> bool {
+    let behind = screen_of(data).behind
+    // a wait counts its frames too, and gives the count back as it ends
+    let drawn = #cast(*stage::Stage, data).longest.has_frame()
+    return ((behind as options_screen::Behind.Battle) or (behind as options_screen::Behind.HeldUp)) and drawn
+}
+
+fn silence_told(data: *u8) {
+    MOUSE_HELD.store(#unsafe sdl3::get_window_relative_mouse_mode(#cast(*stage::Stage, data).view.win))
+    answer(screen_of(data).behind as options_screen::Behind.HeldUp)
+}
+
+fn options_up(data: *u8) {
+    answer(screen_of(data).open)
+}
+
+// Has the stage tell of a silent host only once the client counts it unanswered, and the key goes back: the look the game
+// ships with has its own time for the words, which a test's silence need not be.
+fn tell_when_unanswered(on_stage: *mut stage::Stage, net: *net_content::Net) {
+    set on_stage.prompt.silent_after_s = f32(net.snapshot.silence_ms) / 1000.0
+}
+
+fn screen_of(data: *u8) -> *options_screen::Screen {
+    let on_stage = #cast(*stage::Stage, data)
+    return on_stage.options orelse panic("the stage has no options screen")
+}
+
+fn answer(yes: bool) {
+    ANSWER.store(if yes {
+        2
+    } else {
+        1
+    })
+}
+
+// Asks the window's thread between its frames, again and again, whether what `holds` asks of `on_stage` is so, until it
+// is: no test goes by how long a machine takes. It gives up when told to `stop`, and past a bound that only a fault
+// reaches, and says then that it never was.
+fn wait_for(on_stage: *stage::Stage, holds: *fn(*u8), stop: *thread::AtomicBool) -> bool {
+    return wait_of(#cast(*u8, on_stage), holds, stop)
+}
+
+// `wait_for`, of what `holds` asks of `data`.
+fn wait_of(data: *u8, holds: *fn(*u8), stop: *thread::AtomicBool) -> bool {
+    let began = time::Instant.now()
+    loop {
+        ANSWER.store(0)
+        assert(#unsafe run_on_window_thread(holds, data, false), "SDL takes no job for the window's thread")
+        while ANSWER.load() == 0 {
+            if stop.load() or began.elapsed().secs() > FAULT_S then return false
+            os::sleep(0.005)
+        }
+        if ANSWER.load() == 2 then return true
+        os::sleep(0.005)
+    }
+}
+
+// What of the content a stage draws with.
+struct Scenery {
+    seen:    look::Look,
+    preset:  style::Style,
+    atlas:   faces::Faces,
+    shapes:  bodies::Bodies,
+    painted: Array[sides::Side],
+    flags:   banners::Banners,
+    layout:  card::Layout,
+    told:    prompt::Look,
+    bloody:  blood::Look,
+    hud:     hud::Config,
+    options: options_screen::Config,
+    sights:  crosshair::Crosshair,
+    atmo:    atmosphere::Atmosphere,
+}
+
+fn Scenery.load(setup: *mut mem::Allocator, fixture: *HeadlessFixture) -> Scenery {
+    let render_dir = "content/render"
+    let seen       = look::Look.load(mut setup, render_dir)                    orelse err { panic("look: ${err}") }
+    let preset     = style::Style.load(mut setup, render_dir, "gritty_lowfi")  orelse err { panic("style: ${err}") }
+    let atlas      = faces::Faces.load(mut setup, render_dir)                  orelse err { panic("faces: ${err}") }
+    let shapes     = client_bodies::load(mut setup, render_dir, &seen, &atlas) orelse err { panic("bodies: ${err}") }
+    let painted    = sides::load(mut setup, render_dir, &shapes)               orelse err { panic("sides: ${err}") }
+    let flags      = banners::Banners.load(mut setup, render_dir)              orelse err { panic("banners: ${err}") }
+    let layout     = card::Layout.load(mut setup, render_dir, &fixture.tuning) orelse err { panic("card: ${err}") }
+    let told       = prompt::Look.load(mut setup, render_dir, &layout, &fixture.tuning) orelse err {
+        panic("prompt: ${err}")
+    }
+    let bloody      = blood::Look.load(mut setup, render_dir) orelse err { panic("blood: ${err}") }
+    let hud_config  = hud::Config.load(mut setup, render_dir) orelse err { panic("hud: ${err}") }
+    let options_cfg = options_screen::Config.load(mut setup, render_dir, &fixture.tuning, &hud_config) orelse err {
+        panic("options: ${err}")
+    }
+    let ui_sizes = options_cfg.offered_sizes(mut setup)
+    let sights   = crosshair::Crosshair.load(mut setup, render_dir, ui_sizes.slice(0, ui_sizes.len())) orelse err {
+        panic("crosshair: ${err}")
+    }
+    let atmo = atmosphere::Atmosphere.load(mut setup, render_dir, &shapes) orelse err { panic("atmosphere: ${err}") }
+    return Scenery(
+        seen    = seen,
+        preset  = preset,
+        atlas   = atlas,
+        shapes  = shapes,
+        painted = painted,
+        flags   = flags,
+        layout  = layout,
+        told    = told,
+        bloody  = bloody,
+        hud     = hud_config,
+        options = options_cfg,
+        sights  = sights,
+        atmo    = atmo,
+    )
+}
+
+// Has the window and what is drawn in it need no display.
+#alloc fn draw_offscreen() {
+    #alloc os::setenv("SDL_VIDEO_DRIVER", "offscreen") orelse err { panic("${err}") }
+    // lavapipe's and llvmpipe's optimiser takes longer than the whole test
+    #alloc os::setenv("GALLIVM_PERF", "nopt") orelse err { panic("${err}") }
+}
+
+// The stage of a run someone plays, of what `on_a_stage` stood up.
+fn stage_of(
+    fixture:       *HeadlessFixture,
+    scenery:       *Scenery,
+    view:          *mut sdl3::GlWindow,
+    renderer:      *mut render::Renderer,
+    controls_card: *card::Card,
+    screen:        *mut options_screen::Screen,
+    front:         ?*mut front::Front,
+    threads:       int,
+    ground:        terrain::Terrain,
+    keep:          *mut mem::Allocator,
+    round:         *mut mem::Arena,
+    battle:        *mut mem::Arena,
+    scratch:       *mut mem::Arena,
+) -> stage::Stage {
+    return stage::Stage(
+        view           = view,
+        renderer       = renderer,
+        card           = controls_card,
+        prompt         = scenery.told,
+        sights         = &scenery.sights,
+        hud            = none,
+        avatar_marks   = false,
+        options        = some(screen),
+        front          = front,
+        ui             = none,
+        rig            = &fixture.rig,
+        threads        = threads,
+        marks          = &fixture.marked,
+        blood          = &scenery.bloody,
+        preset         = &scenery.preset,
+        atmo           = &scenery.atmo,
+        atmo_overrides = atmosphere::Overrides.none_set(),
+        lens           = fixture.camera.lens,
+        length_s       = fixture.length_s,
+        ground         = ground,
+        mode           = stage::Mode.Play,
+        detail         = pose::Detail.Tiered,
+        chosen         = choices::DEFAULTS,
+        ui_size        = 1.0,
+        kept           = none,
+        frames         = 0,
+        warmup         = 0,
+        keeps_rows     = false,
+        least_s        = 0.005,
+        fitting        = none,
+        longest        = felt::NO_LONGEST,
+        keep           = keep,
+        round          = round,
+        battle         = battle,
+        scratch        = scratch,
+    )
+}
+
+// Stands up what a run someone plays draws with, in an offscreen window, and hands it to `play`: with the pose rig and
+// the camera of `fixture`, the options screen, and the memory the stage keeps for the run. The bodies are placed by
+// `threads` threads. Given the start screen of `front`, the stage is that of a run that has one.
+#alloc fn on_a_stage(fixture: *HeadlessFixture, threads: int = 1, front: ?*mut front::Front = none, play: #block(on_stage: *mut stage::Stage, shapes: *bodies::Bodies, painted: []sides::Side, kept: *mut mem::Arena)) {
+    #alloc draw_offscreen()
+    let mut setup_arena  = #alloc mem::Arena.create(256 * mem::MB, name = "setup")
+    let mut setup        = mut setup_arena.allocator()
+    let mut round_arena  = #alloc mem::Arena.create(4 * mem::MB, name = "round")
+    let mut battle_arena = #alloc mem::Arena.create(320 * mem::MB, name = "battle")
+    let mut frame_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "frame")
+    let mut face_arena   = #alloc mem::Arena.create(32 * mem::MB, name = "faces")
+    let scenery = {
+        let mut loaded = Scenery.load(&mut setup, fixture)
+        set loaded.options.has_way = front != none
+        loaded
+    }
+    let own view = #alloc sdl3::GlWindow.open(&mut setup, "test", 800, 600, vsync = false) orelse err {
+        panic("${err}")
+    }
+    let size   = sdl3::drawable_size(&view)
+    let ground = terrain::Terrain.flat()
+    let own renderer = #alloc render::Renderer.open(&mut setup, &scenery.seen, &scenery.preset, &scenery.atlas, &scenery.flags, &ground, &fixture.rig.idling, &scenery.atmo, &scenery.bloody, &fixture.marked.selection, fixture.camera.lens.fov, 1.0, far_shadows = false, width = size.w, height = size.h) orelse err {
+        panic("renderer: ${err}")
+    }
+    let own controls_card = #alloc card::Card.open(&mut setup, &scenery.layout) orelse err { panic("card: ${err}") }
+    let text_sizes = options_screen::text_sizes(&scenery.options, &scenery.hud)
+    let baker      = font::Baker.load(&mut setup, "content/render", &scenery.layout.font, font::Preset.PtSans, text_sizes.slice(0, text_sizes.len())) orelse err {
+        panic("font: ${err}")
+    }
+    let ui_atlas = #alloc baker.bake(&mut setup, 1.0) orelse err { panic("font: ${err}") }
+    let own ui_renderer = #alloc draw::UiRenderer.open(&mut setup, ui_atlas) orelse err { panic("${err}") }
+    let mut screen      = options_screen::Screen.make(&mut setup, &scenery.options, &mut ui_renderer, &baker, &mut face_arena, some(1.0))
+    let mut on_stage    = stage_of(fixture, &scenery, &mut view, &mut renderer, &controls_card, &mut screen, front, threads, ground, &mut setup, &mut round_arena, &mut battle_arena, &mut frame_arena)
+    play(&mut on_stage, &scenery.shapes, scenery.painted.slice(0, scenery.painted.len()), &mut setup_arena)
+    draw::close(own ui_renderer)
+    card::close(own controls_card)
+    render::close(own renderer)
+    sdl3::close(own view)
+}
+
+// What is kept of why a host of other content turns a player away.
+fn content_refused(allocator: *mut mem::Allocator) -> Str {
+    return handshake::describe(mut allocator, handshake::Refusal(host_version = handshake::VERSION, reason = some(handshake::Reason.Content)))
+}
+
+// An end as a line: how it came about, and what the player was told of why.
+fn line(allocator: *mut mem::Allocator, end: field::End) -> Str {
+    let how = if end as field::End.{
+        Came   => "came"
+        Closed => "closed"
+        Left   => "left"
+    }
+    let reason = field::Reason.of(end) orelse return fmt(mut allocator, "${how}, told nothing")
+    return if reason as field::Reason.{
+        Notice => fmt(mut allocator, "${how}, told '${reason.says}' for '${reason.said}'")
+        Silent => fmt(mut allocator, "${how}, the host fallen silent")
+    }
+}
+
+// How the player ends a wait or a battle.
+enum Hand {
+    Closes,     // the window
+    ByKey,      // the key that goes back
+    ByButton,   // the notice's button, worked by the keys
+}
+
+fn act(hand: Hand) {
+    if hand as Hand.{
+        Closes   => push(sdl3::EVENT_QUIT, 0)
+        ByKey    => push(sdl3::EVENT_KEY_DOWN, sdl3::SCANCODE_ESCAPE)
+        ByButton => push(sdl3::EVENT_KEY_DOWN, sdl3::SCANCODE_RETURN)
+    }
+}
+
+// A key's file to be looked at from a hand's thread.
+struct Probe {
+    file:  Str,
+    arena: *mut mem::Arena,
+    held:  *thread::AtomicBool,   // set if another process would be refused the file
+}
+
+// A hand on a thread of its own, as a wait and a battle give a test nothing to press from: once what `holds` asks of the
+// stage is so, and `count` has come to `least`, it acts again and again until it is told to `stop`.
+struct Later {
+    hand:      Hand,
+    on_stage:  *stage::Stage,
+    holds:     *fn(*u8),
+    count:     *thread::AtomicInt,
+    least:     int,
+    lasting_s: f64,                    // how long the hand then lets it stand
+    probe:     ?Probe,                 // looked at before the hand does anything
+    opens:     bool,                   // the options are opened, and up, before the hand acts
+    cut:       ?*thread::AtomicBool,   // with which the host is made to fall silent, before the hand acts
+    stop:      *thread::AtomicBool,
+}
+
+fn Later.on(hand: Hand, on_stage: *stage::Stage, holds: *fn(*u8), stop: *thread::AtomicBool) -> Later {
+    return Later(hand = hand, on_stage = on_stage, holds = holds, count = &ASKED, least = 0, lasting_s = 0.0, probe = none, opens = false, cut = none, stop = stop)
+}
+
+// Gives 0, or 1 where something it was to wait for never came, after which it acts all the same, so that the wait ends.
+fn act_later(mut job: Later) -> int {
+    let mut missed = 0
+    if not (wait_for(job.on_stage, job.holds, job.stop) and wait_counted(job.count, job.least, job.stop)) {
+        set missed = 1
+    }
+    os::sleep(job.lasting_s)
+    if let mut probe = job.probe {
+        let mut alloc = mut probe.arena.allocator()
+        probe.held.store(held_by_another(&mut alloc, probe.file))
+    }
+    if job.opens {
+        act(Hand.ByKey)
+        if not wait_for(job.on_stage, options_up, job.stop) {
+            set missed = 1
+        }
+    }
+    if let cut = job.cut {
+        cut.store(true)
+        if not wait_for(job.on_stage, silence_told, job.stop) {
+            set missed = 1
+        }
+    }
+    while not job.stop.load() {
+        act(job.hand)
+        os::sleep(0.1)
+    }
+    return missed
+}
+
+// Waits until `count` has come to `least`, and says whether it did, as `wait_for` does.
+fn wait_counted(count: *thread::AtomicInt, least: int, stop: *thread::AtomicBool) -> bool {
+    let began = time::Instant.now()
+    while count.load() < least {
+        if stop.load() or began.elapsed().secs() > FAULT_S then return false
+        os::sleep(0.005)
+    }
+    return true
+}
+
+// What has come of a wait when the player ends it.
+enum Stands {
+    Nothing,   // nothing is told yet
+    Notice,    // a wait grown long has its notice
+    Refusal,   // the host has refused
+    Behind,    // and did so while the options screen was open
+}
+
+// The system's lookup where there is nobody to answer it.
+fn unanswered(_allocator: *mut mem::Allocator, _name: Str) -> u32 | udp::LookupError {
+    loop {
+        os::sleep(1.0)
+    }
+}
+
+// How many names `changing` has been asked for in the case at hand.
+let ASKED = thread::AtomicInt(0)
+
+// The system's lookup that knows no such name for the first askings and has lost its network from then on, so what it
+// says of the name changes while the notice of the wait for it is up.
+fn changing(_allocator: *mut mem::Allocator, _name: Str) -> u32 | udp::LookupError {
+    if ASKED.add(1) < 3 then return udp::NoSuchName
+    return udp::LookupFailed(reason = "the network is down")
+}
+
+// The program's own wait for `wanted`, as a run has it that someone watches: for a name, for another's host at `host`, or
+// for a host of the player's own, which here never says that it listens.
+#alloc fn waited(fixture: *HeadlessFixture, on_stage: *mut stage::Stage, desk: *mut seek::Desk, host: udp::Peer, wanted: field::Wanted, field: field::Field) -> field::End {
+    let mut arena   = #alloc mem::Arena.create(16 * mem::MB, name = "a wait")
+    let mut keep    = mut arena.allocator()
+    let mut scratch = #alloc mem::Arena.create(1 * mem::MB, name = "the words of a wait")
+    if wanted == {
+        field::Wanted.Address => {
+            let mut found: ?u32 = none
+            return #alloc seek::address(mut desk, mut on_stage, "a-host", &fixture.net, some(field), &mut scratch, &mut found) orelse err {
+                panic("${err}")
+            }
+        }
+        field::Wanted.Answer => {
+            let digest = net_content::agreed_digest(&fixture.net, &fixture.battle.content)
+            let own asking = served::Asking.start(&mut keep, host, digest, some(0), &fixture.net) orelse err {
+                panic("${err}")
+            }
+            let mut held = #alloc mem::Arena.create(1 * mem::MB, name = "what the host says")
+            let mut said = mut held.allocator()
+            let end = #alloc ask(&mut keep, &mut said, &mut asking, 60.0, &mut scratch, on_stage = some(on_stage), watched = some(field), wanted = wanted) orelse err {
+                panic("${err}")
+            }
+            served::give_up(own asking)
+            return end
+        }
+        field::Wanted.OwnHost => {
+            let ready = thread::Channel[serve::Ready].make(&mut keep, 1)
+            let mut port: ?int = none
+            let mut window     = Window(on_stage = on_stage, watched = some(field), words = &mut scratch)
+            return #alloc await_port(mut window, some(ready), &mut port) orelse err { panic("${err}") }
+        }
+        field::Wanted.Choice => panic("the start screen's own wait is asked of the run that has one")
+    }
+}
+
+struct Case {
+    what:   Str,
+    wanted: field::Wanted,
+    stands: Stands,
+    hand:   Hand,
+}
+
+// Runs each case and holds its end to what a closed window, or the player who goes back, is due: what the notice said
+// and why, as they stood last, whether or not it was on the screen, and nothing where none was told yet.
+#alloc fn each_ends_as_due(cases: []Case) {
+    let mut arena = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0, other_content = true)
+    let port = port_said(&place) orelse panic("the host said no port")
+    let own silent = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+    // the waits are on a name that the system never answers for, or gives no address for, a host that never answers, and
+    // one that refuses
+    let mut deaf = seek::open_desk(&mut alloc, unanswered)
+    let mut desk = seek::open_desk(&mut alloc, changing)
+    let silent_host   = udp::Peer(address = udp::LOOPBACK, port = silent.port)
+    let refusing_host = udp::Peer(address = udp::LOOPBACK, port = port)
+    #alloc on_a_stage(&fixture, { mut on_stage, _, _, _ =>
+        let mut screen = on_stage.options orelse panic("the stage has no options screen")
+        for case in cases {
+            let refused = (case.stands as Stands.Refusal) or (case.stands as Stands.Behind)
+            // only a case about a notice is given the time to grow one, but for the player's own host, which never does
+            let silence_s = if (case.stands as Stands.Notice) or (case.wanted as field::Wanted.OwnHost) {
+                0.3
+            } else {
+                60.0
+            }
+            let stop = thread::AtomicBool(false)
+            // opens the options before there is anything to tell
+            if case.stands as Stands.Behind {
+                act(Hand.ByKey)
+            }
+            ASKED.store(0)
+            let holds: *fn(*u8) = if case.stands as Stands.Nothing then nothing_told else notice_up
+            // the fifth name is asked for once what the system said of the fourth, which the notice is to say, is taken
+            let asked = if (case.stands as Stands.Notice) and (case.wanted as field::Wanted.Address) then 5 else 0
+            // the program's own host is waited for longer than any other may be silent, and still says nothing
+            let lasting_s = if case.wanted as field::Wanted.OwnHost then 0.8 else 0.0
+            let mut job = Later.on(case.hand, on_stage, holds, &stop)
+            set job.least     = asked
+            set job.lasting_s = lasting_s
+            let own later = #alloc thread::spawn(act_later, mut job)
+            let host = if refused then refusing_host else silent_host
+            let mut looked = if case.stands as Stands.Nothing then deaf else desk
+            let end = #alloc waited(&fixture, mut on_stage, mut looked, host, case.wanted, field::Field(tuning = fixture.tuning, silence_s = silence_s))
+            stop.store(true)
+            assert(thread::join(own later) == 0, "${case.what}: what the hand was to wait for never came")
+
+            let why: ?notice::Why = if case.stands as Stands.{
+                Nothing => none
+                Notice  => some(if case.wanted as field::Wanted.Address {
+                    notice::Why.Unfound
+                } else {
+                    notice::Why.NoAnswer
+                })
+                Refusal => some(notice::Why.OtherContent)
+                Behind  => some(notice::Why.OtherContent)
+            }
+            let said: Str = if case.stands as Stands.{
+                Nothing => ""
+                Notice  => if case.wanted as field::Wanted.Address {
+                    "the name could not be looked up: the network is down"
+                } else {
+                    "the host said nothing"
+                }
+                Refusal => content_refused(&mut alloc)
+                Behind  => content_refused(&mut alloc)
+            }
+            let how = if case.hand as Hand.Closes then "closed" else "left"
+            let due = if let told = why {
+                fmt(&mut alloc, "${how}, told '${on_stage.prompt.cannot_join.of(told)}' for '${said}'").as_str()
+            } else {
+                fmt(&mut alloc, "${how}, told nothing").as_str()
+            }
+            let got = line(&mut alloc, end)
+            assert(got == due, "${case.what}, ended by ${case.hand}: ${got}, not ${due}")
+            if screen.open {
+                mut screen.turn()
+            } else {
+                assert(not ((case.stands as Stands.Behind) and (case.hand as Hand.Closes)), "${case.what}: the options were not open over it")
+            }
+            // what the hand pressed once too often is nothing to the next wait
+            let _ = sdl3::poll(mut on_stage.view)
+        }
+    })
+    udp::close(own silent)
+    end_host(&place, own host)
+}
+
+#alloc fn test_a_wait_with_nothing_told_ends_with_no_reason() {
+    #alloc each_ends_as_due([
+        Case(what = "a name looked up", wanted = field::Wanted.Address, stands = Stands.Nothing, hand = Hand.Closes),
+        Case(what = "a host asked", wanted = field::Wanted.Answer, stands = Stands.Nothing, hand = Hand.Closes),
+        Case(what = "the own host made ready", wanted = field::Wanted.OwnHost, stands = Stands.Nothing, hand = Hand.Closes),
+    ])
+}
+
+#alloc fn test_a_wait_with_a_notice_ends_with_what_it_says() {
+    #alloc each_ends_as_due([
+        Case(what = "a notice of a name", wanted = field::Wanted.Address, stands = Stands.Notice, hand = Hand.Closes),
+        Case(what = "a notice of a name", wanted = field::Wanted.Address, stands = Stands.Notice, hand = Hand.ByKey),
+        Case(what = "a notice of a name", wanted = field::Wanted.Address, stands = Stands.Notice, hand = Hand.ByButton),
+        Case(what = "a notice of a host", wanted = field::Wanted.Answer,  stands = Stands.Notice, hand = Hand.Closes),
+        Case(what = "a notice of a host", wanted = field::Wanted.Answer,  stands = Stands.Notice, hand = Hand.ByKey),
+        Case(what = "a notice of a host", wanted = field::Wanted.Answer,  stands = Stands.Notice, hand = Hand.ByButton),
+    ])
+}
+
+#alloc fn test_a_refused_wait_ends_with_the_refusal() {
+    #alloc each_ends_as_due([
+        Case(what = "a refusal", wanted = field::Wanted.Answer, stands = Stands.Refusal, hand = Hand.Closes),
+        Case(what = "a refusal", wanted = field::Wanted.Answer, stands = Stands.Refusal, hand = Hand.ByKey),
+        Case(what = "a refusal", wanted = field::Wanted.Answer, stands = Stands.Refusal, hand = Hand.ByButton),
+        Case(what = "options over a refusal", wanted = field::Wanted.Answer, stands = Stands.Behind, hand = Hand.Closes),
+        Case(what = "options over a refusal", wanted = field::Wanted.Answer, stands = Stands.Behind, hand = Hand.ByKey),
+    ])
+}
+
+// A player in a battle of a host of the test's own, which they reach through a relay, ends it by `hand`, after the host
+// has fallen silent if `silent`. Unless the battle is to be `drawn`, nothing of it reaches them after the host has taken
+// them in, and what they end is the wait for its first snapshot. The end is `due`, and the host is told that the player
+// has left: its one seat is the next player's at once.
+#alloc fn ends_a_battle(drawn: bool, silent: bool, hand: Hand, due: Str) {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc       = mut arena.allocator()
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let fixture = {
+        let mut loaded = HeadlessFixture.load(&mut alloc, name = "spar")
+        set loaded.net.snapshot.silence_ms = 1500
+        // so only a leave frees the seat while the test lasts
+        set loaded.net.session.seat_silence_ms = 60000
+        loaded
+    }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let lost = Restarting(cut = thread::AtomicBool(false), once = thread::AtomicBool(false))
+    // the relay loses nothing of a battle that is drawn, until the host is cut off
+    let loses = if drawn then Loses.Restart(&lost) else Loses.News(3600.0)
+    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = loses, stop = &stop))
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = Driving(
+            camera      = &fixture.camera,
+            chase       = fixture.camera.chase(0.0),
+            script      = none,
+            tuning      = fixture.tuning,
+            played      = true,
+            looks       = false,
+            captured    = false,
+            cursor_down = 0.5,
+            screened    = false,
+            taken       = controls::NONE_TAKEN,
+            melee       = some(fixture.battle.content.melee),
+            pick        = pick::Pick.fresh(),
+            ways        = pick::FRESH,
+        )
+        let done = thread::AtomicBool(false)
+        tell_when_unanswered(mut on_stage, &fixture.net)
+        // the battle is on the screen, or the wait for it has begun
+        let mut job = Later.on(hand, on_stage, if drawn then battle_up else waits_taken_in, &done)
+        if silent {
+            set job.cut = some(&lost.cut)
+        }
+        let own player = #alloc thread::spawn(act_later, mut job)
+        let through = udp::Peer(address = udp::LOOPBACK, port = front.port)
+        let field   = field::Field(tuning = fixture.tuning, silence_s = 60.0)
+        let played  = #alloc watch(mut on_stage, through, none, &options, &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, &mut driving, &fixture.marked, &mut feed_arena, shapes, painted, none, some(field), field::Wanted.Answer) orelse err {
+            panic("the battle: ${err}")
+        }
+        done.store(true)
+        assert(thread::join(own player) == 0, "what the hand was to wait for never came")
+        let got = line(&mut alloc, played.end)
+        assert(got == due, "a battle ended by ${hand}, the host silent: ${silent}, is ${got}, not ${due}")
+        assert(played.watched != none, "the hand acted before the player was taken in")
+        // the stage keeps the longest frame of the battle shown, and none of a wait's
+        let shown = on_stage.longest.has_frame()
+        assert(shown == drawn, "a frame of the battle was drawn: ${shown}, not ${drawn}")
+    })
+
+    assert(wait_counted(&LEFT, 1, &stop), "no leave came to the relay")
+    stop.store(true)
+    assert(not thread::join(own relay).failed, "the relay's sockets failed")
+    udp::close(own front)
+    udp::close(own back)
+    let own next = #alloc join(&fixture, &mut alloc, udp::Peer(address = udp::LOOPBACK, port = port), 0, stage::Mode.Play) orelse err {
+        panic("the host was not told that the player left: ${err}")
+    }
+    served::close(own next, &mut alloc, leaves = true)
+    end_host(&place, own host)
+}
+
+#alloc fn test_a_window_closed_on_a_battle_leaves_it_with_nothing_to_tell() {
+    #alloc ends_a_battle(drawn = true, silent = false, hand = Hand.Closes, due = "closed, told nothing")
+}
+
+#alloc fn test_a_silent_host_given_up_by_the_key_is_told_of_the_leave() {
+    #alloc ends_a_battle(drawn = true, silent = true, hand = Hand.ByKey, due = "left, the host fallen silent")
+}
+
+#alloc fn test_a_window_closed_on_a_silent_host_leaves_the_battle_too() {
+    #alloc ends_a_battle(drawn = true, silent = true, hand = Hand.Closes, due = "closed, the host fallen silent")
+}
+
+#alloc fn test_a_window_closed_in_the_wait_for_the_first_snapshot_leaves_the_battle() {
+    #alloc ends_a_battle(drawn = false, silent = false, hand = Hand.Closes, due = "closed, told nothing")
+}
+
+// The name a test's own thread goes by from where it counts what it starts: a thread takes its name from the one that
+// starts it, so the threads of the hosts, the relays and the libraries, begun before, go by others.
+let COUNTED = "counted"
+
+// Gives this thread that name.
+fn count_threads_started() {
+    os::write_file("/proc/thread-self/comm", COUNTED.as_bytes()) orelse err {
+        panic("the thread cannot be named: ${err}")
+    }
+}
+
+// How many threads that this one has started since, itself or through them, are still there, as Linux lists them.
+fn threads_started(keep: *mut mem::Allocator) -> int {
+    let tasks = os::read_dir(mut keep, "/proc/self/task") orelse err { panic("the threads cannot be listed: ${err}") }
+    let mut named = -1   // this one itself
+    for task in tasks {
+        // one that has ended since it was listed has no name left to read
+        let own file = os::File.open(fmt(mut keep, "/proc/self/task/${task.name}/comm").as_str()) orelse _ {
+            continue
+        }
+        let mut text = [32]u8(fill = 0)
+        let read = os::read(&mut file, mut text.slice(0, text.len())) orelse 0
+        let _ = os::close(own file)
+        if Str.from_bytes(text.slice(0, read)).trim_space_right() == COUNTED {
+            set named += 1
+        }
+    }
+    return named
+}
+
+// Holds the threads started since to `due`, which one that is stopped leaves the list of a moment later.
+fn assert_started(keep: *mut mem::Allocator, due: int, what: Str) {
+    let mut now = threads_started(mut keep)
+    for _ in 0..200 {
+        if now == due then break
+        os::sleep(0.01)
+        set now = threads_started(mut keep)
+    }
+    assert(now == due, "${now} threads of the test's own after ${what}, not ${due}")
+}
+
+// A wait that fails is left by the same way as one that ends, so what it holds is let go of: here the threads that place
+// bodies, of which a run has one for each processor it can spare. One wait fails on a key file that holds no key, as the
+// host is asked for a place, the other on a host of the player's own that falls silent before its first snapshot.
+#alloc fn test_a_watched_wait_that_fails_leaves_no_thread_behind() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc       = mut arena.allocator()
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let fixture = {
+        let mut loaded = HeadlessFixture.load(&mut alloc, name = "spar")
+        set loaded.net.snapshot.silence_ms = 1500
+        loaded
+    }
+    let file = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-no-key"), "player.key")
+    os::write_file(file, "no key\n".as_bytes()) orelse err { panic("${err}") }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    // the host is heard until it takes the player in, and of the battle never
+    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.News(3600.0), stop = &stop))
+
+    #alloc on_a_stage(&fixture, threads = 4, { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let field   = field::Field(tuning = fixture.tuning, silence_s = 60.0)
+        // a wait that is drawn and ends, so that whatever the drawing starts for itself is there
+        let done = thread::AtomicBool(false)
+        let own hand          = #alloc thread::spawn(act_later, Later.on(Hand.Closes, on_stage, nothing_told, &done))
+        let mut window        = Window(on_stage = on_stage, watched = some(field), words = &mut feed_arena)
+        let mut unheard: ?int = none
+        let _ = #alloc await_port(mut window, none, &mut unheard) orelse err { panic("${err}") }
+        done.store(true)
+        assert(thread::join(own hand) == 0, "what the hand was to wait for never came")
+        let _ = sdl3::poll(mut on_stage.view)
+        count_threads_started()
+
+        let mut driving = unplayed(&fixture)
+        let own keys    = player_key::Keys.open(file)
+        let direct = udp::Peer(address = udp::LOOPBACK, port = port)
+        if let _ = #alloc watch(mut on_stage, direct, some(&mut keys), &options, &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, &mut driving, &fixture.marked, &mut feed_arena, shapes, painted, none, some(field), field::Wanted.Answer) {
+            panic("a battle though the key file holds no key")
+        } else err {
+            assert(err as player_key::BadKeyFile, "the join fails of something else: ${err}")
+        }
+        player_key::close(own keys)
+        assert_started(&mut alloc, 0, "a wait for a place that failed")
+
+        let through = udp::Peer(address = udp::LOOPBACK, port = front.port)
+        if let _ = #alloc watch(mut on_stage, through, none, &options, &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, &mut driving, &fixture.marked, &mut feed_arena, shapes, painted, none, some(field), field::Wanted.OwnHost) {
+            panic("a battle though nothing of it arrives")
+        } else err {
+            assert(err as failure::HostSilent, "the wait for the battle fails of something else: ${err}")
+        }
+        assert_started(&mut alloc, 0, "a wait for the battle that failed")
+    })
+
+    stop.store(true)
+    assert(not thread::join(own relay).failed, "the relay's sockets failed")
+    udp::close(own front)
+    udp::close(own back)
+    end_host(&place, own host)
+}
+
+// The host of a battle turns away a player who closes the window as the field opens over it, before any notice is there:
+// the end has the refusal all the same.
+#alloc fn test_a_window_closed_as_the_field_opens_over_a_refused_battle_has_the_refusal() {
+    let mut arena = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut words = #alloc mem::Arena.create(1 * mem::MB, name = "the words of a wait")
+    let mut alloc = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let own silent = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+
+    #alloc on_a_stage(&fixture, { mut on_stage, _, _, _ =>
+        let digest = net_content::agreed_digest(&fixture.net, &fixture.battle.content)
+        let own asking = served::Asking.start(&mut alloc, udp::Peer(address = udp::LOOPBACK, port = silent.port), digest, some(0), &fixture.net) orelse err {
+            panic("${err}")
+        }
+        // as a client that was seated has it of a host that takes its battle's place with other content
+        set asking.refused = some(handshake::Refusal(host_version = handshake::VERSION, reason = some(handshake::Reason.Content)))
+        push(sdl3::EVENT_QUIT, 0)
+        let end = #alloc turned_away(mut on_stage, &mut asking, &mut words, some(field::Field(tuning = fixture.tuning, silence_s = 60.0)), none) orelse err {
+            panic("${err}")
+        }
+        served::give_up(own asking)
+        let got = line(&mut alloc, end)
+        let due = fmt(&mut alloc, "closed, told '${on_stage.prompt.cannot_join.of(notice::Why.OtherContent)}' for '${content_refused(&mut alloc)}'")
+        assert(got == due, "${got}, not ${due}")
+    })
+    udp::close(own silent)
+}
+
+// A player who closes the window while their own host is made ready has gone, whether or not it then comes up: here it
+// cannot, for its port is taken.
+#alloc fn test_a_window_closed_as_the_own_host_fails_to_listen_is_closed() {
+    let mut arena = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut words = #alloc mem::Arena.create(1 * mem::MB, name = "the words of a wait")
+    let mut alloc = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let own taken  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+    let mut memory = #alloc HostMemory.create(64, 16)
+
+    #alloc on_a_stage(&fixture, { mut on_stage, _, _, _ =>
+        push(sdl3::EVENT_QUIT, 0)
+        let field = field::Field(tuning = fixture.tuning, silence_s = 60.0)
+        let mut window  = Window(on_stage = on_stage, watched = some(field), words = &mut words)
+        let mut serving = Serving(memory = &mut memory, address = udp::LOOPBACK, port = taken.port, code = invite::NO_CODE, first_asker = none, seats = none)
+        let outcome = #alloc HostedOutcome.host_battle(&mut alloc, stage::Mode.Play, 0, &fixture.battle, &fixture.net, mut serving, some(window), { _, _ =>
+            panic("a battle though the host cannot listen")
+        }) orelse err { panic("the run ends with the host's failure: ${err}") }
+        let got = line(&mut alloc, outcome.waited)
+        assert(got == "closed, told nothing", "${got}")
+        assert(outcome.host == none, "a host that cannot listen reports a run")
+    })
+    udp::close(own taken)
+}
+
+// The rounds of a run in a window that the command line asks nothing of. A wait in them that grows half a second has its
+// notice.
+fn rounds_of(on_stage: *mut stage::Stage, options: *Options, fixture: *HeadlessFixture, driving: *mut Driving, feed_arena: *mut mem::Arena, shapes: *bodies::Bodies, painted: []sides::Side, desk: *mut seek::Desk) -> Rounds {
+    let field = field::Field(tuning = fixture.tuning, silence_s = 0.5)
+    return Rounds.over(mut on_stage, options, &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, mut driving, &fixture.marked, mut feed_arena, shapes, painted, mut desk, some(field))
+}
+
+// The options of a command line that asks for nothing, but that the key is kept in `file`.
+fn Options.keeping(allocator: *mut mem::Allocator, file: Str) -> Options {
+    let mut options = Options.parse(mut allocator, []) orelse err { panic("${err}") }
+    set options.key_file = file
+    return options
+}
+
+// An invitation by its address, and without a code, to the host at `port` of this machine.
+fn invited(port: int) -> invite::Invite {
+    return invite::Invite(host = udp::Written(host = "127.0.0.1", address = some(udp::LOOPBACK), port = port), code = none)
+}
+
+// Plays one round, which the hand of `job` ends.
+#alloc fn played_with(rounds: *mut Rounds, asked: ?invite::Invite, mut job: Later) -> Ran {
+    let stop = job.stop
+    let own later = #alloc thread::spawn(act_later, mut job)
+    let ran = #alloc mut rounds.play(asked) orelse err { panic("a round: ${err}") }
+    stop.store(true)
+    assert(thread::join(own later) == 0, "what the hand was to wait for never came")
+    // what the hand pressed once too often is nothing to the next round
+    let _ = sdl3::poll(mut rounds.on_stage.view)
+    return ran
+}
+
+// Plays one round, which the player ends by `hand` once what `holds` asks of the stage is so.
+#alloc fn round_of(rounds: *mut Rounds, asked: ?invite::Invite, hand: Hand, holds: *fn(*u8)) -> Ran {
+    let stop = thread::AtomicBool(false)
+    return #alloc played_with(mut rounds, asked, Later.on(hand, rounds.on_stage, holds, &stop))
+}
+
+// Whether another process would be refused the key file at `file`.
+fn held_by_another(allocator: *mut mem::Allocator, file: Str) -> bool {
+    let own taken = lock::Lock.take(mut allocator, file) orelse return true
+    lock::release(own taken)
+    return false
+}
+
+// One process joins a host, leaves, and joins it again by the same line. The host is told of the leave, so the seat is
+// given up at once, and it is the same one again. The key's file is free for another process between the two, and held
+// once the host has taken the player back.
+#alloc fn test_a_player_who_leaves_a_round_joins_again_in_the_same_seat() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc       = mut arena.allocator()
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let mut probe_arena = #alloc mem::Arena.create(1 * mem::MB, name = "probe")
+    let fixture = {
+        let mut loaded = HeadlessFixture.load(&mut alloc, name = "spar")
+        // so only a leave frees the seat while the test lasts
+        set loaded.net.session.seat_silence_ms = 60000
+        loaded
+    }
+    let file = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-again"), "player.key")
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.Nothing, stop = &stop))
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = unplayed(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        let first = #alloc round_of(&mut rounds, some(invited(front.port)), Hand.Closes, battle_up)
+        assert(first.shown != none, "the player was not taken in before they left")
+        assert(wait_counted(&LEFT, 1, &stop), "the host is not told that the player left")
+        assert(not held_by_another(&mut alloc, file), "the key's file is still held when the round is over")
+
+        let done = thread::AtomicBool(false)
+        let held = thread::AtomicBool(false)
+        let mut job = Later.on(Hand.Closes, on_stage, battle_up, &done)
+        set job.probe = some(Probe(file = file, arena = &mut probe_arena, held = &held))
+        let again     = #alloc played_with(&mut rounds, some(invited(front.port)), mut job)
+        assert(again.shown != none, "the player was not taken in again")
+        assert(held.load(), "the key's file is not held in the second round")
+    })
+
+    assert(wait_counted(&LEFT, 2, &stop), "the host is not told that the player left again")
+    stop.store(true)
+    let carried = thread::join(own relay)
+    assert(not carried.failed, "the relay's sockets failed")
+    assert(carried.accepts >= 2 and carried.others == 0, "${carried.others} of the ${carried.accepts} accepts gave another seat or key")
+    udp::close(own front)
+    udp::close(own back)
+    // a seat is had again by its key whether or not it was given up: one player who has none gets in at once all the same
+    let own next = #alloc join(&fixture, &mut alloc, udp::Peer(address = udp::LOOPBACK, port = port), 0, stage::Mode.Play) orelse err {
+        panic("the host did not give the seat up: ${err}")
+    }
+    served::close(own next, &mut alloc, leaves = true)
+    end_host(&place, own host)
+}
+
+// How many files and sockets the process has open, as Linux lists them.
+fn open_files(keep: *mut mem::Allocator) -> int {
+    let open = os::read_dir(mut keep, "/proc/self/fd") orelse err { panic("the open files cannot be listed: ${err}") }
+    return open.len()
+}
+
+// A join to a port nobody listens on and one to a host that sends cookies and never takes the player in, both given up,
+// leave nothing open: the battle alone that follows comes up, with as many files open as before.
+#alloc fn test_joins_given_up_leave_nothing_open() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc       = mut arena.allocator()
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let mut probe_arena = #alloc mem::Arena.create(1 * mem::MB, name = "probe")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-given-up"), "player.key")
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.FirstRun, stop = &stop))
+    let nobody = {
+        let own gone = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+        let free = gone.port
+        udp::close(own gone)
+        free
+    }
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = unplayed(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        // a battle first, so that whatever the first one opens for the run is there
+        let first = #alloc round_of(&mut rounds, none, Hand.Closes, battle_up)
+        assert(first.shown != none, "no battle came up alone")
+        let before = open_files(&mut alloc)
+
+        let unheard = #alloc round_of(&mut rounds, some(invited(nobody)), Hand.ByKey, notice_up)
+        // a host that has had the join and taken the player in, of which the player never hears
+        let done = thread::AtomicBool(false)
+        let held = thread::AtomicBool(false)
+        let mut job = Later.on(Hand.ByKey, on_stage, notice_up, &done)
+        set job.count = &WITHHELD
+        set job.least = 1
+        set job.probe = some(Probe(file = file, arena = &mut probe_arena, held = &held))
+        let cookied   = #alloc played_with(&mut rounds, some(invited(front.port)), mut job)
+        assert(held.load(), "the key's file is not held while the join waits")
+        for given_up in [unheard, cookied] {
+            assert(given_up.shown == none and (given_up.end as field::End.Left), "a wait that was to be given up ended another way")
+        }
+        let alone = #alloc round_of(&mut rounds, none, Hand.Closes, battle_up)
+        assert(alone.shown != none and on_stage.longest.has_frame(), "no snapshot of the battle alone came")
+        let now = open_files(&mut alloc)
+        assert(now == before, "${now} files are open after two joins given up and a battle, not ${before}")
+    })
+
+    stop.store(true)
+    assert(not thread::join(own relay).failed, "the relay's sockets failed")
+    udp::close(own front)
+    udp::close(own back)
+    end_host(&place, own host)
+}
+
+// What is held at a beginning of what a round keeps, of what a battle does and of what the run does.
+struct Holds {
+    round:  int,
+    battle: int,
+    run:    int,
+}
+
+// A friend left in the window while their host begins one battle after another holds no more of a round's memory, of a
+// battle's or of what the run keeps at the twentieth than at the second.
+#alloc fn test_twenty_battles_of_a_friend_left_waiting_hold_no_more_than_two() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = {
+        let mut loaded = HeadlessFixture.load(&mut alloc, name = "spar")
+        set loaded.net.session.join_retry_ms = 30
+        loaded
+    }
+    // each battle has its own key's file
+    let folder = save_folder(&mut alloc, "main_linux_test-left-waiting")
+    #alloc os::setenv("XDG_STATE_HOME", folder) orelse err { panic("${err}") }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, kept =>
+        let field = field::Field(tuning = fixture.tuning, silence_s = 60.0)
+        let mut driving = unplayed(&fixture)
+        let mut round   = mut on_stage.round.allocator()
+        let own keys    = player_key::Keys.open("")
+        let most = 20
+        let mut shown  = 0
+        let mut held   = [2]Holds(fill = Holds(round = 0, battle = 0, run = 0))
+        let own seated = #alloc beginnings(&mut round, mut on_stage.battle, &mut feed_arena, udp::Peer(address = udp::LOOPBACK, port = port), invite::NO_CODE, some(&mut keys), &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, stage::Mode.Play, some(on_stage), some(field), field::Wanted.Answer, &mut driving, { mut client, joining, _ =>
+            set shown += 1
+            if shown == 2 or shown == most {
+                set held[if shown == 2 {
+                    0
+                } else {
+                    1
+                }] = Holds(round = mem::usage(on_stage.round).used, battle = mem::usage(on_stage.battle).used, run = mem::usage(kept).used)
+            }
+            if shown < most {
+                end_host(&place, own host)
+                set host = own #alloc start_host(&mut place, &fixture, none, none, port)
+                assert(port_said(&place) == some(port), "the next battle is not hosted where the first was")
+            } else {
+                push(sdl3::EVENT_QUIT, 0)
+            }
+            let _ = #alloc show_served(mut on_stage, mut client, &mut driving, &fixture.marked, &mut feed_arena, time::Instant.now(), joining, card_at_join = false, take_over_s = 1.0, shapes = shapes, painted = painted, steps = none, watched = some(field), wanted = field::Wanted.Answer) orelse err {
+                panic("battle ${shown}: ${err}")
+            }
+        }) orelse err { panic("the client: ${err}") }
+        let second = held[0]
+        let last   = held[1]
+        assert(shown == most, "${shown} beginnings")
+        assert(last.round <= second.round, "the round held ${second.round} bytes at the second battle and ${last.round} at the ${most}th")
+        // each beginning's alone, emptied before it, so only the length of a number in its words tells two apart
+        assert(last.battle <= second.battle + 1 * mem::MB, "the battle's memory held ${second.battle} bytes at the second battle and ${last.battle} at the ${most}th")
+        assert(last.run <= second.run, "the run kept ${second.run} bytes at the second battle and ${last.run} at the ${most}th")
+        let own client = own seated orelse panic("the client was closed while it waited")
+        served::close(own client, &mut alloc, leaves = true)
+        player_key::close(own keys)
+        let battles = kept_keys(&mut alloc, paths::join(&mut alloc, folder, "horse-and-sword/keys")).len()
+        assert(battles == most, "a key is kept of ${battles} battles, not of ${most}")
+    })
+    end_host(&place, own host)
+}
+
+// Plays the round `round` of rounds that are by turns alone, joined by `joined`, and given up while the name that
+// `unsought` asks for is held back.
+#alloc fn turn_of(rounds: *mut Rounds, round: int, joined: invite::Invite, unsought: invite::Invite) {
+    let turn = round % 3
+    let ran  = if turn == 0 {
+        #alloc round_of(mut rounds, none, Hand.Closes, battle_up)
+    } else if turn == 1 {
+        #alloc round_of(mut rounds, some(joined), Hand.Closes, battle_up)
+    } else {
+        #alloc round_of(mut rounds, some(unsought), Hand.ByKey, notice_up)
+    }
+    assert((ran.shown != none) == (turn != 2), "round ${round} showed a battle where it was not to, or none where it was")
+}
+
+// Rounds by turns alone, joined, and given up while a name is held back leave nothing of themselves: the run keeps as
+// much memory, and has as many threads and files open, after the twentieth as after the third.
+#alloc fn test_twenty_rounds_hold_no_more_than_three() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-by-turns"), "player.key")
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, kept =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = unplayed(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        let unsought = invite::Invite(host = udp::Written(host = "a-host", address = none, port = port), code = none)
+        // the thread that looks names up is started in the third round, and stays
+        count_threads_started()
+        for round in 0..3 {
+            #alloc turn_of(&mut rounds, round, invited(port), unsought)
+        }
+        let used = mem::usage(kept).used
+        assert_started(&mut alloc, 1, "three rounds, with the one that looks names up")
+        let files = open_files(&mut alloc)
+        for round in 3..20 {
+            #alloc turn_of(&mut rounds, round, invited(port), unsought)
+        }
+        let now = mem::usage(kept).used
+        assert(now == used, "the run keeps ${now} bytes after twenty rounds, not ${used} as after three")
+        assert_started(&mut alloc, 1, "twenty rounds")
+        let open = open_files(&mut alloc)
+        assert(open == files, "${open} files are open after twenty rounds, not ${files}")
+    })
+    end_host(&place, own host)
+}
+
+// Empties `arena` and writes over what it held.
+fn use_again(arena: *mut mem::Arena) {
+    mut arena.free_all()
+    let mut taken = mut arena.allocator()
+    for _ in 0..20 {
+        let _ = Array[u8].with_len(&mut taken, 512)
+    }
+}
+
+// Why a round failed is said as it was after the round's memory has been emptied and used again.
+#alloc fn test_why_a_round_failed_outlasts_what_the_round_held() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    // the folder the keys would be made in is a file, so that the join fails of it and names it
+    let folder = save_folder(&mut alloc, "main_linux_test-why")
+    let state  = paths::join(&mut alloc, folder, "horse-and-sword")
+    os::make_dir_all(state) orelse err { panic("${err}") }
+    os::write_file(paths::join(&mut alloc, state, "keys"), "no folder\n".as_bytes()) orelse err { panic("${err}") }
+    #alloc os::setenv("XDG_STATE_HOME", folder) orelse err { panic("${err}") }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = unplayed(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let rounds = {
+            let mut failing = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+            if let _ = #alloc mut failing.play(some(invited(port))) {
+                panic("a round went well though no key can be kept")
+            } else err {
+                eprintln("the round failed, as it must: ${err}")
+            }
+            failing
+        }
+        let says = clone(&mut alloc, rounds.reason.says.as_str())
+        let said = clone(&mut alloc, rounds.reason.said.as_str())
+        assert(says != "" and said.contains(state), "the reason does not name the folder: '${says}' for '${said}'")
+        use_again(mut on_stage.round)
+        use_again(mut on_stage.battle)
+        use_again(mut on_stage.scratch)
+        assert(rounds.reason.says == says and rounds.reason.said == said, "the reason reads otherwise once the round's memory is used again")
+    })
+    end_host(&place, own host)
+}
+
+// How many times `late` has been asked for the name it knows.
+let NAMED = thread::AtomicInt(0)
+
+// The system's lookup that has no address for "a-mill" at the first asking, and this machine's at the next.
+fn late(_allocator: *mut mem::Allocator, name: Str) -> u32 | udp::LookupError {
+    if name != "a-mill" or NAMED.add(1) == 0 then return udp::NoSuchName
+    return udp::LOOPBACK
+}
+
+// A pasted name is in memory that a frame may use for its own. The round asks for it and shows it all the same, here with
+// the options open over the wait, which lays them out in that memory, and the address held back for many frames.
+#alloc fn test_a_round_by_a_name_keeps_the_name_it_was_asked_for() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-name"), "player.key")
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = unplayed(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, late)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        NAMED.store(0)
+        mut on_stage.scratch.free_all()
+        let mut pasted = mut on_stage.scratch.allocator()
+        let asked = invite::Invite(host = udp::Written(host = clone(&mut pasted, "a-mill"), address = none, port = port), code = none)
+        // opens the options in the wait's first frame
+        act(Hand.ByKey)
+        let ran = #alloc round_of(&mut rounds, some(asked), Hand.Closes, battle_up)
+        assert(ran.shown != none, "the host that was asked for is not joined")
+        let named  = fmt(&mut alloc, "a-mill:${port}")
+        let screen = on_stage.prompt.cannot_join.of(notice::Why.NoAnswer)
+        assert(screen.contains(named.as_str()), "the screen says '${screen}'")
+    })
+    end_host(&place, own host)
+}
+
+// A battle can end while the window holds the mouse, and what follows it has nobody to ask whether to let it go.
+#alloc fn test_a_round_that_ends_with_the_mouse_held_gives_it_back() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc       = mut arena.allocator()
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let fixture = {
+        let mut loaded = HeadlessFixture.load(&mut alloc, name = "spar")
+        set loaded.net.snapshot.silence_ms = 1500
+        loaded
+    }
+    let file = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-mouse"), "player.key")
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let lost = Restarting(cut = thread::AtomicBool(false), once = thread::AtomicBool(false))
+    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.Restart(&lost), stop = &stop))
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = unplayed(&fixture)
+        set driving.played = true
+        set driving.looks  = true
+        let mut desk   = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        let done = thread::AtomicBool(false)
+        tell_when_unanswered(mut on_stage, &fixture.net)
+        let mut job = Later.on(Hand.ByKey, on_stage, battle_up, &done)
+        set job.cut = some(&lost.cut)
+        let ran     = #alloc played_with(&mut rounds, some(invited(front.port)), mut job)
+        assert(MOUSE_HELD.load() and ran.shown != none, "the window did not hold the mouse in a battle")
+        assert(ran.end as field::End.Left, "the player did not go back")
+        assert(not (#unsafe sdl3::get_window_relative_mouse_mode(on_stage.view.win)), "the window still holds the mouse")
+    })
+
+    stop.store(true)
+    assert(not thread::join(own relay).failed, "the relay's sockets failed")
+    udp::close(own front)
+    udp::close(own back)
+    end_host(&place, own host)
+}
+
+// Has the keyboard hold the key `code`, or not, as every poll reads it from here on: a pushed event presses a key and
+// holds none.
+fn hold_key(code: int, held: bool = true) {
+    let mut count: i32 = 0
+    let mut keys       = #cast(*mut bool, #unsafe sdl3::get_keyboard_state(&mut count))
+    set *(#unsafe mem::at(mut keys, code)) = held
+}
+
+// How far forward the keys held say to walk.
+fn walking(on_stage: *stage::Stage, driving: *Driving) -> f32 {
+    return controls::read(on_stage.view, &driving.tuning, &driving.taken, 0.016, 0.0, driving.ways, looking = false, switched = false).forward
+}
+
+// What is held as a round that follows another begins says nothing to its battle until it is let go, a key to walk with
+// too. One let go and pressed again between two polls counts as let go. A run's first round begins with whatever is held.
+#alloc fn test_a_key_held_as_a_later_round_begins_does_not_walk() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = unplayed(&fixture)
+        set driving.played = true
+        let mut desk   = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        // the key the controls content walks forward with
+        hold_key(int(sdl3::SCANCODE_W))
+        let _ = sdl3::poll(mut on_stage.view)
+        let first = #alloc round_of(&mut rounds, none, Hand.Closes, battle_up)
+        assert(first.shown != none and walking(on_stage, &driving) == 1.0, "a run's first round ignores a key held as it begins")
+        let second = #alloc round_of(&mut rounds, none, Hand.Closes, battle_up)
+        assert(second.shown != none and walking(on_stage, &driving) == 0.0, "a key held as a later round began walks")
+        // let go and pressed again between two polls, it shows as held at both, and its press is all that says so
+        push(sdl3::EVENT_KEY_DOWN, sdl3::SCANCODE_W)
+        let _ = sdl3::poll(mut on_stage.view)
+        mut driving.taken.let_go(on_stage.view)
+        assert(walking(on_stage, &driving) == 1.0, "a key pressed anew stays taken")
+        // the key that frees the mouse, taken and pressed anew, frees it in the frame that hears of the press
+        set driving.looks = true
+        hold_key(int(sdl3::SCANCODE_LALT))
+        let _ = sdl3::poll(mut on_stage.view)
+        mut driving.taken.retake(on_stage.view)
+        push(sdl3::EVENT_KEY_DOWN, sdl3::SCANCODE_LALT)
+        let _ = sdl3::poll(mut on_stage.view)
+        let mut frame = stage::Moment(now = stage::Now.at(0.0, 600.0, stage::Mode.Play), frame_s = 0.016, scrolled = 0.0, ui_owns_mouse = false, screen_open = false, chosen = on_stage.chosen, window = on_stage.view)
+        let _ = asked(&mut driving, mut frame, -1)
+        assert(not driving.captured, "the mouse is taken to look while the key that frees it is held")
+        // the strike button, which the content makes the first, held as a screen over the battle closes, draws no blow, and
+        // none as long as it stays held: what is then let go swings nothing
+        set on_stage.view.buttons = u32(1)
+        set frame.screen_open     = true
+        let _ = asked(&mut driving, mut frame, -1)
+        set frame.screen_open = false
+        assert(not asked(&mut driving, mut frame, -1).strike.held, "a button held as the screen closed draws a blow")
+        set on_stage.view.buttons = u32(0)
+        let _ = asked(&mut driving, mut frame, -1)
+        set on_stage.view.buttons = u32(1)
+        assert(asked(&mut driving, mut frame, -1).strike.held, "a button pressed anew stays taken")
+    })
+}
+
+// A move that lets a relay be heard again by what it was told to cut.
+fn lets_the_host_be_heard(data: *u8) {
+    #cast(*thread::AtomicBool, data).store(false)
+    answer(true)
+}
+
+fn closes_window(_data: *u8) {
+    push(sdl3::EVENT_QUIT, 0)
+    answer(true)
+}
+
+// A move that turns a relay's client to its other host, as to one started again, whose battle is not heard until it is
+// let.
+fn starts_again(data: *u8) {
+    let turning = #cast(*Turning, data)
+    turning.held.store(true)
+    turning.turned.store(not turning.turned.load())
+    answer(true)
+}
+
+// A move that has a relay lose the host's accepts from here on.
+fn loses_accepts(data: *u8) {
+    #cast(*thread::AtomicBool, data).store(true)
+    answer(true)
+}
+
+// A key pressed while a later round waits for its battle was held for the wait: it does not walk into the battle, nor
+// until it has been let go. A host that starts again within the round begins its battle anew with no wait that the player
+// sat through from the screen: what they hold walks on into it. What is pressed while the options are open over such a
+// wait is the options', a button as a key, and says nothing to the battle that follows until it has been let go.
+#alloc fn test_a_key_pressed_as_a_later_round_waits_does_not_walk_into_its_battle() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc       = mut arena.allocator()
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-waited"), "player.key")
+    let mut place   = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let mut anew    = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host    = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let own started = #alloc start_host(&mut anew, &fixture, none, none, 0)
+    let port = port_said(&place) orelse panic("the host said no port")
+    // the host is not heard until the key is down
+    let turning = Turning(turned = thread::AtomicBool(false), port = port_said(&anew) orelse panic("the host said no port"), held = thread::AtomicBool(true), unaccepted = thread::AtomicBool(false))
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.Turns(&turning), stop = &stop))
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        // no notice takes the place of the wait before the key is down
+        set rounds.watched = some(field::Field(tuning = fixture.tuning, silence_s = 60.0))
+        let first          = #alloc round_of(&mut rounds, none, Hand.Closes, battle_up)
+        assert(first.shown != none, "the round before showed no battle")
+        let mut walker = Walker(on_stage = on_stage, driving = &driving, mark = none, rested = none, since = time::Instant.now())
+        let seen  = #cast(*u8, &mut walker)
+        let moves = [
+            Move.Until(in_wait), Move.Until(holds_forward),
+            Move.Of(holds = lets_the_host_be_heard, data = #cast(*u8, &turning.held)),
+            Move.Until(fought), Move.Of(holds = stands, data = seen),
+            Move.Until(lets_forward_go), Move.Until(holds_forward), Move.Of(holds = walks, data = seen),
+            // the host starts again with the key held
+            Move.Of(holds = starts_again, data = #cast(*u8, &turning)), Move.Until(in_wait),
+            Move.Of(holds = lets_the_host_be_heard, data = #cast(*u8, &turning.held)),
+            Move.Until(fought), Move.Of(holds = walks, data = seen),
+            // again, with the key pressed in the options while the host has not taken the player back
+            Move.Until(lets_forward_go),
+            Move.Of(holds = loses_accepts, data = #cast(*u8, &turning.unaccepted)),
+            Move.Of(holds = starts_again, data = #cast(*u8, &turning)), Move.Until(in_wait),
+            GO_BACK, Move.Until(options_over_wait), Move.Until(holds_forward), GO_BACK, Move.Until(in_wait),
+            Move.Of(holds = lets_the_host_be_heard, data = #cast(*u8, &turning.unaccepted)),
+            Move.Of(holds = lets_the_host_be_heard, data = #cast(*u8, &turning.held)),
+            Move.Until(fought), Move.Of(holds = stands, data = seen),
+            // and once with the player taken back and the battle not here yet
+            Move.Until(lets_forward_go),
+            Move.Of(holds = starts_again, data = #cast(*u8, &turning)), Move.Until(in_wait),
+            GO_BACK, Move.Until(options_over_wait), Move.Until(holds_forward), GO_BACK, Move.Until(in_wait),
+            Move.Of(holds = lets_the_host_be_heard, data = #cast(*u8, &turning.held)),
+            Move.Until(fought), Move.Of(holds = stands, data = seen),
+            Move.Until(closes_window),
+        ]
+        #alloc moved(mut on_stage, moves.slice(0, moves.len()), {
+            let ran = #alloc mut rounds.play(some(invited(front.port))) orelse err { panic("a round: ${err}") }
+            assert(ran.shown != none, "the round showed no battle")
+        })
+    })
+
+    stop.store(true)
+    assert(not thread::join(own relay).failed, "the relay's sockets failed")
+    udp::close(own front)
+    udp::close(own back)
+    end_host(&place, own host)
+    end_host(&anew, own started)
+}
+
+// The level of the HUD and the size of the interface a player chose in one round are theirs in the next, and what was
+// held or gathered there is not.
+#alloc fn test_a_new_round_keeps_the_choices_and_begins_the_rest_anew() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let own silent = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+    let hud_config = hud::Config.load(&mut alloc, "content/render") orelse err { panic("hud: ${err}") }
+
+    #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
+        set on_stage.hud = some({
+            let mut screen = on_stage.options orelse panic("the stage has no options screen")
+            #unsafe mem::new(&mut alloc, hud::Overlay.make(&mut alloc, mut screen.ui, hud_config, 0))
+        })
+        let screen  = on_stage.options              orelse panic("the stage has no options screen")
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = unplayed(&fixture)
+        // whose key of the options is heard
+        set driving.played = true
+        let mut desk   = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        // opens the options over the battle and closes the window on them
+        let done = thread::AtomicBool(false)
+        let mut job = Later.on(Hand.Closes, on_stage, battle_up, &done)
+        set job.opens = true
+        let first     = #alloc played_with(&mut rounds, none, mut job)
+        assert(first.shown != none and screen.open, "the first round did not end with the options open over its battle")
+
+        // what the player chose, and what is left of the battle
+        set on_stage.chosen.ui_size = some(1.5)
+        set on_stage.ui_size        = 1.5
+        // as a hand that still drags the size's slider when the round ends leaves it
+        {
+            let mut left = on_stage.options orelse panic("the stage has no options screen")
+            set left.dragged = some(1.75)
+        }
+        set driving.ways  = pick::Ways(guard = 2, strike = 1)
+        set driving.chase = none
+        {
+            let mut left = on_stage.hud orelse panic("the HUD is gone")
+            set left.level_index     = 2
+            set left.tracker.share   = 0.9
+            set left.frames_measured = 5
+        }
+
+        // a round given up before a battle, so that what it has is what it began with
+        push(sdl3::EVENT_QUIT, 0)
+        let second = #alloc mut rounds.play(some(invited(silent.port))) orelse err { panic("the second round: ${err}") }
+        let _ = sdl3::poll(mut on_stage.view)
+        assert(second.shown == none, "a battle of a host that never answers")
+        let now = on_stage.hud orelse panic("the HUD is gone")
+        assert(now.level_index == 2 and on_stage.ui_size == 1.5, "a choice is lost: HUD level ${now.level_index}, interface size ${on_stage.ui_size}")
+        let fresh = driving.ways.guard == pick::FRESH.guard and driving.ways.strike == pick::FRESH.strike
+        assert(fresh and driving.chase != none, "the ways held or the camera are the last battle's")
+        assert(not screen.open, "the options are still open")
+        assert(screen.dragged == none, "the size is still dragged")
+        assert(now.tracker.share == 0.5 and now.frames_measured == 0, "the HUD has the last battle's force bar and timings")
+    })
+    udp::close(own silent)
+}
+
+// One move of a hand that works the start screen's run from a thread of its own.
+enum Move {
+    Until: *fn(*u8),                     // wait for what it asks of the stage
+    Of { holds: *fn(*u8), data: *u8 },   // and for what it asks of what it is given
+    Tap: i32,                            // press a key, which a pushed event does not hold
+}
+
+// The keys a page and the options are worked with.
+let UPWARD   = Move.Tap(sdl3::SCANCODE_UP)
+let DOWNWARD = Move.Tap(sdl3::SCANCODE_DOWN)
+let PRESS    = Move.Tap(sdl3::SCANCODE_RETURN)
+let GO_BACK  = Move.Tap(sdl3::SCANCODE_ESCAPE)
+
+fn passed(_data: *u8) {
+    answer(true)
+}
+
+// Waits until the window's thread has taken its events three times more, so that what is on the stage has been drawn.
+fn frames_passed(on_stage: *stage::Stage, stop: *thread::AtomicBool) -> bool {
+    for _ in 0..3 {
+        if not wait_for(on_stage, passed, stop) then return false
+    }
+    return true
+}
+
+struct Hands {
+    on_stage: *stage::Stage,
+    moves:    []Move,
+    closes:   bool,   // whether the window is closed after the last move, or that has ended the run
+    stop:     *thread::AtomicBool,
+}
+
+// Makes the moves one after another, each on a screen drawn as it then is: a page's button has the focus only once it has
+// been on the screen. Gives 0, or the number of the first move that could not be made, or -1 where the run went on after
+// what was to end it, or -2 where it was over before its window was closed. Whatever it gives, it closes the window and
+// presses Quit again and again until it is told to stop, so that the run ends.
+fn make_moves(hands: Hands) -> int {
+    let mut failed = 0
+    for at, move in hands.moves {
+        let mut made = frames_passed(hands.on_stage, hands.stop)
+        if made {
+            set made = if move as Move.{
+                Until => wait_for(hands.on_stage, move.value, hands.stop)
+                Of    => wait_of(move.data, move.holds, hands.stop)
+                Tap   => {
+                    push(sdl3::EVENT_KEY_DOWN, move.value)
+                    true
+                }
+            }
+        }
+        if not made {
+            set failed = at + 1
+            break
+        }
+    }
+    if failed == 0 and hands.closes {
+        if frames_passed(hands.on_stage, hands.stop) {
+            push(sdl3::EVENT_QUIT, 0)
+        } else {
+            set failed = -2
+        }
+    }
+    if failed == 0 and frames_passed(hands.on_stage, hands.stop) {
+        set failed = -1
+    }
+    while not hands.stop.load() {
+        push(sdl3::EVENT_QUIT, 0)
+        os::sleep(0.1)
+        // a screen that a closed window only brings back is left by its Quit
+        push(sdl3::EVENT_KEY_DOWN, sdl3::SCANCODE_UP)
+        os::sleep(0.1)
+        push(sdl3::EVENT_KEY_DOWN, sdl3::SCANCODE_RETURN)
+        os::sleep(0.1)
+    }
+    return failed
+}
+
+// Runs the start screen's run, as `moves` work it, until it ends: by its last move, or, if it `closes`, by the window's
+// being closed after it.
+#alloc fn worked(rounds: *mut Rounds, moves: []Move, closes: bool) {
+    let mut shown = rounds.on_stage.front orelse panic("the stage has no start screen")
+    let stop  = thread::AtomicBool(false)
+    let hands = Hands(on_stage = rounds.on_stage, moves = moves, closes = closes, stop = &stop)
+    let own hand = #alloc thread::spawn(make_moves, hands)
+    #alloc mut rounds.play_from_screen(mut shown) orelse err { panic("the run: ${err}") }
+    stop.store(true)
+    let failed = thread::join(own hand)
+    assert(failed == 0, "the hand could not make move ${failed} of ${moves.len()}, or the run did not end as due")
+    // what the hand pressed once too often is nothing to the next run
+    let _ = sdl3::poll(mut rounds.on_stage.view)
+}
+
+// Has a hand make `moves` on the stage while `until_over` runs, whose end the last of them brings about.
+#alloc fn moved(on_stage: *mut stage::Stage, moves: []Move, until_over: #block()) {
+    let stop  = thread::AtomicBool(false)
+    let hands = Hands(on_stage = on_stage, moves = moves, closes = false, stop = &stop)
+    let own hand = #alloc thread::spawn(make_moves, hands)
+    until_over()
+    stop.store(true)
+    let failed = thread::join(own hand)
+    assert(failed == 0, "the hand could not make move ${failed} of ${moves.len()}, or the run did not end as due")
+    let _ = sdl3::poll(mut on_stage.view)
+}
+
+fn front_of(data: *u8) -> *front::Front {
+    let on_stage = #cast(*stage::Stage, data)
+    return on_stage.front orelse panic("the stage has no start screen")
+}
+
+// Whether a page of the start screen has the screen, with nothing chosen on it: the first, the host's, or the host's over
+// its battle.
+fn page_is(data: *u8, page: start::Page, over_battle: bool) -> bool {
+    let shown = front_of(data)
+    return screen_of(data).page_up() and shown.page.page == page and shown.page.over_battle == over_battle and shown.asked == front::Asked.Nothing
+}
+
+fn first_up(data: *u8) {
+    answer(page_is(data, start::Page.First, over_battle = false))
+}
+
+fn first_says(data: *u8) {
+    answer(page_is(data, start::Page.First, over_battle = false) and front_of(data).page.says != none)
+}
+
+fn host_up(data: *u8) {
+    answer(page_is(data, start::Page.Hosting, over_battle = false))
+}
+
+fn host_over(data: *u8) {
+    answer(page_is(data, start::Page.Hosting, over_battle = true))
+}
+
+// Whether the options stand over a page.
+fn options_over_page(data: *u8) {
+    let screen = screen_of(data)
+    answer(screen.open and screen.shows_page() and not screen.page_up())
+}
+
+// Whether a battle is on the screen with nothing over it, and whether the options are.
+fn fought(data: *u8) {
+    answer(not screen_of(data).open and battle_drawn(data))
+}
+
+fn options_over_battle(data: *u8) {
+    let screen = screen_of(data)
+    answer(screen.open and not screen.shows_page() and battle_drawn(data))
+}
+
+// Whether a wait with nothing told of it is on the screen, and whether the options are over it.
+fn in_wait(data: *u8) {
+    let screen = screen_of(data)
+    answer(not screen.open and (screen.behind as options_screen::Behind.NotYet))
+}
+
+fn options_over_wait(data: *u8) {
+    let screen = screen_of(data)
+    answer(screen.open and not screen.shows_page() and (screen.behind as options_screen::Behind.NotYet))
+}
+
+fn options_over_notice(data: *u8) {
+    let screen = screen_of(data)
+    answer(screen.open and not screen.shows_page() and (screen.behind as options_screen::Behind.KeptOut))
+}
+
+// 192.168.1.5, as a computer has it at home.
+fn at_home() -> ?u32 {
+    return some(0xc0a80105)
+}
+
+fn free_port(allocator: *mut mem::Allocator) -> int {
+    let own taken = udp::Socket.open(mut allocator, 0, 0) orelse err { panic("${err}") }
+    let port = taken.port
+    udp::close(own taken)
+    return port
+}
+
+// A start screen for a test's run: the computer's address at home is the test's, and it hosts `seats` on a port that was
+// free.
+#alloc fn screened_for(allocator: *mut mem::Allocator, words: *start::Words, seats: []net_content::Seat) -> front::Front {
+    let mut made = front::Front.make(mut allocator, words, seats)
+    set made.outward = at_home
+    set made.port    = free_port(mut allocator)
+    return made
+}
+
+// A run someone plays, who looks with the mouse.
+fn played(fixture: *HeadlessFixture) -> Driving {
+    let mut driving = unplayed(fixture)
+    set driving.played = true
+    set driving.looks  = true
+    return driving
+}
+
+#alloc fn on_the_clipboard(allocator: *mut mem::Allocator, text: Str) {
+    assert(#alloc clipboard::put(mut allocator, text), "nothing can be put on the clipboard")
+}
+
+// Every page of the screen and what stands over it, by keys: each of the three choices, the key that goes back, which has
+// the options there and ends nothing, and the buttons that go back.
+#alloc fn test_the_screen_leads_to_each_round_and_back_by_keys() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-screen"), "player.key")
+    let seats   = [1]net_content::Seat[fixture.battle.seat orelse panic("spar has no seat")]
+    let words   = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let code    = invite::Code.drawn()
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0, asks = some(serve::Asks.Given(code = code)))
+    let port  = port_said(&place) orelse panic("the host said no port")
+    let line  = fmt(&mut alloc, "127.0.0.1:${port}/${code.written(&mut alloc)}").as_str()
+    let moves = [
+        Move.Until(first_up),
+        // on a page the key that goes back has the options, and ends nothing
+        GO_BACK, Move.Until(options_over_page), GO_BACK, Move.Until(first_up),
+        // Join a friend, and leave the battle
+        DOWNWARD, PRESS, Move.Until(fought),
+        GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(first_up),
+        // Play alone, and leave the battle
+        PRESS, Move.Until(fought),
+        GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(first_up),
+        // Host a battle: its page, the options over that, and Back
+        DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up),
+        GO_BACK, Move.Until(options_over_page), GO_BACK, Move.Until(host_up),
+        UPWARD, UPWARD, PRESS, Move.Until(first_up),
+        // Begin: Hosting over the battle, and back to it
+        DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(fought),
+        GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(host_over),
+        GO_BACK, Move.Until(options_over_page), GO_BACK, Move.Until(host_over),
+        UPWARD, UPWARD, PRESS, Move.Until(fought),
+        // and again, to end the battle
+        GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(host_over),
+        UPWARD, PRESS, Move.Until(first_up),
+        // the options by their button, and Quit
+        UPWARD, UPWARD, PRESS, Move.Until(options_over_page), GO_BACK, Move.Until(first_up),
+        UPWARD, PRESS,
+    ]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, seats.slice(0, 1))
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        #alloc on_the_clipboard(&mut alloc, line)
+        #alloc worked(&mut rounds, moves.slice(0, moves.len()), closes = false)
+        assert(screened.asked == front::Asked.Quit, "the run ended though Quit was not pressed")
+        assert(screened.page.says == none and screened.page.reason == "", "a round that was left leaves a reason: ${screened.page.says orelse ""}")
+    })
+    end_host(&place, own host)
+}
+
+// The window closed on the first page, on the host's, on that page over a battle, and with the options open over each of
+// them, ends the run.
+#alloc fn test_a_window_closed_on_any_page_ends_the_run() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture       = HeadlessFixture.load(&mut alloc, name = "spar")
+    let seats         = [1]net_content::Seat[fixture.battle.seat orelse panic("spar has no seat")]
+    let words         = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let first         = [Move.Until(first_up)]
+    let optioned      = [Move.Until(first_up), GO_BACK, Move.Until(options_over_page)]
+    let host          = [Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up)]
+    let host_optioned = [
+        Move.Until(first_up),
+        DOWNWARD,
+        DOWNWARD,
+        PRESS,
+        Move.Until(host_up),
+        GO_BACK,
+        Move.Until(options_over_page),
+    ]
+    let over = [
+        Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(fought),
+        GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(host_over),
+    ]
+    let over_optioned = [
+        Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(fought),
+        GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(host_over),
+        GO_BACK, Move.Until(options_over_page),
+    ]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, seats.slice(0, 1))
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        #alloc worked(&mut rounds, first.slice(0, first.len()), closes = true)
+        #alloc worked(&mut rounds, optioned.slice(0, optioned.len()), closes = true)
+        #alloc worked(&mut rounds, host.slice(0, host.len()), closes = true)
+        #alloc worked(&mut rounds, host_optioned.slice(0, host_optioned.len()), closes = true)
+        #alloc worked(&mut rounds, over.slice(0, over.len()), closes = true)
+        #alloc worked(&mut rounds, over_optioned.slice(0, over_optioned.len()), closes = true)
+    })
+}
+
+// The player who goes back while a name is looked up or a join has no answer is at the screen again: by the button in the
+// first moment of the wait, with no reason, and by the key from its notice, with what that said.
+#alloc fn test_a_wait_given_up_by_button_or_key_comes_back_to_the_screen() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-given-back"), "player.key")
+    let words   = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let code    = invite::Code.drawn().written(&mut alloc)
+    let own silent = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("${err}") }
+    let unnamed   = fmt(&mut alloc, "a-host:5000/${code}").as_str()
+    let unheard   = fmt(&mut alloc, "127.0.0.1:${silent.port}/${code}").as_str()
+    let by_button = [
+        Move.Until(first_up), DOWNWARD, PRESS, Move.Until(in_wait), GO_BACK, Move.Until(options_over_wait),
+        UPWARD, UPWARD, PRESS, Move.Until(first_up),
+    ]
+    let by_key = [Move.Until(first_up), DOWNWARD, PRESS, Move.Until(notice_up), GO_BACK, Move.Until(first_says)]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, [])
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        for at, line in [unnamed, unheard] {
+            #alloc on_the_clipboard(&mut alloc, line)
+            // no notice comes in the time the hand takes to leave by the button
+            set rounds.watched = some(field::Field(tuning = fixture.tuning, silence_s = 60.0))
+            #alloc worked(&mut rounds, by_button.slice(0, by_button.len()), closes = true)
+            assert(screened.page.says == none and screened.page.reason == "", "a wait left in its first moment leaves a reason: ${screened.page.says orelse ""}")
+            set rounds.watched = some(field::Field(tuning = fixture.tuning, silence_s = 0.5))
+            #alloc worked(&mut rounds, by_key.slice(0, by_key.len()), closes = true)
+            let why       = [notice::Why.Unfound, notice::Why.NoAnswer][at]
+            let says: Str = screened.page.says orelse ""
+            assert(says == on_stage.prompt.cannot_join.of(why), "the first page says '${says}'")
+        }
+    })
+    udp::close(own silent)
+}
+
+// The wait for the program's own host is left by "End the battle", on the page its "Hosting" shows; the key that goes back
+// has the options there and no more.
+#alloc fn test_the_wait_for_the_own_host_is_left_by_the_hosts_page() {
+    let mut arena = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let words   = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let moves   = [
+        Move.Until(in_wait), GO_BACK, Move.Until(options_over_wait), UPWARD, UPWARD, PRESS, Move.Until(host_over),
+        UPWARD, PRESS,
+    ]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, [])
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, _, _, _ =>
+        let mut desk = seek::open_desk(&mut alloc, unanswered)
+        mut on_stage.begin_anew()
+        {
+            let mut screen = on_stage.options orelse panic("the stage has no options screen")
+            set screen.way = some(options_screen::Way.Hosting)
+        }
+        let stands = udp::Peer(address = udp::LOOPBACK, port = 1)
+        #alloc moved(mut on_stage, moves.slice(0, moves.len()), {
+            let end = #alloc waited(&fixture, mut on_stage, mut desk, stands, field::Wanted.OwnHost, field::Field(tuning = fixture.tuning, silence_s = 0.3))
+            assert(end as field::End.Left, "the wait for the own host ends another way than by the player's going back")
+        })
+    })
+}
+
+// A battle or a wait that the player leaves by the button ends as left, with no reason, and its host is told that the seat
+// is free.
+#alloc fn test_a_battle_and_a_wait_left_by_the_button_tell_their_host() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc       = mut arena.allocator()
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut waits_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let mut plays_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let fixture = {
+        let mut loaded = HeadlessFixture.load(&mut alloc, name = "spar")
+        // so only a leave frees the seat while the test lasts
+        set loaded.net.session.seat_silence_ms = 60000
+        loaded
+    }
+    let file  = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-left"), "player.key")
+    let words = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port    = port_said(&place) orelse panic("the host said no port")
+    let host_at = udp::Peer(address = udp::LOOPBACK, port = port)
+    let own waits_front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own waits_back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own plays_front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own plays_back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    // the first relay keeps the first snapshot from the player it lets in
+    let own waits_relay = #alloc thread::spawn(carry, Relay(arena = &mut waits_arena, front = &mut waits_front, back = &mut waits_back, host = host_at, loses = Loses.News(3600.0), stop = &stop))
+    let own plays_relay = #alloc thread::spawn(carry, Relay(arena = &mut plays_arena, front = &mut plays_front, back = &mut plays_back, host = host_at, loses = Loses.Nothing, stop = &stop))
+    let from_wait   = [Move.Until(waits_taken_in), GO_BACK, Move.Until(options_over_wait), UPWARD, UPWARD, PRESS]
+    let from_battle = [Move.Until(fought), GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, [])
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        set rounds.watched = some(field::Field(tuning = fixture.tuning, silence_s = 60.0))
+        for at, through in [waits_front.port, plays_front.port] {
+            let moves = if at == 0 then from_wait.slice(0, from_wait.len()) else from_battle.slice(0, from_battle.len())
+            #alloc moved(mut on_stage, moves, {
+                let ran = #alloc mut rounds.play(some(invited(through))) orelse err { panic("a round: ${err}") }
+                assert(ran.end as field::End.Left, "round ${at} ends another way than by the player's going back")
+            })
+            assert(wait_counted(&LEFT, at + 1, &stop), "the host of round ${at} is not told that the player left")
+            assert(rounds.reason.says == "" and rounds.reason.said == "", "round ${at} leaves a reason: ${rounds.reason.says.as_str()}")
+        }
+    })
+
+    stop.store(true)
+    assert(not thread::join(own waits_relay).failed and not thread::join(own plays_relay).failed, "a relay's sockets failed")
+    udp::close(own waits_front)
+    udp::close(own waits_back)
+    udp::close(own plays_front)
+    udp::close(own plays_back)
+    end_host(&place, own host)
+}
+
+// A refusal that comes while the options are open over the wait is never drawn, and the first page has it after the
+// player has left by the button.
+#alloc fn test_a_refusal_behind_the_options_is_on_the_first_page_after_the_leave() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-behind"), "player.key")
+    let words   = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0, other_content = true)
+    let port  = port_said(&place) orelse panic("the host said no port")
+    let leave = [Move.Until(options_over_notice), UPWARD, UPWARD, PRESS]
+    let read  = [Move.Until(first_says)]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, [])
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.keeping(&mut alloc, file)
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        // only the refusal brings a notice, and not a host that is slow with it
+        set rounds.watched = some(field::Field(tuning = fixture.tuning, silence_s = 3600.0))
+        // opens the options in the wait's first frame, before there is anything to tell
+        act(Hand.ByKey)
+        #alloc moved(mut on_stage, leave.slice(0, leave.len()), {
+            let ran = #alloc mut rounds.play(some(invited(port))) orelse err { panic("a round: ${err}") }
+            assert((ran.end as field::End.Left) and ran.shown == none, "the refused wait ends another way than by the player's going back")
+        })
+        let due = clone(&mut alloc, on_stage.prompt.cannot_join.of(notice::Why.OtherContent))
+        #alloc worked(&mut rounds, read.slice(0, read.len()), closes = true)
+        let says: Str = screened.page.says orelse ""
+        assert(says == due and screened.page.reason == content_refused(&mut alloc), "the first page says '${says}' for '${screened.page.reason}'")
+    })
+    end_host(&place, own host)
+}
+
+// What the page over a battle is looked at with.
+struct Walker {
+    on_stage: *stage::Stage,
+    driving:  *Driving,
+    mark:     ?vecmath::Vec3,   // where the camera's eye was as a look at the avatar's walk began
+    rested:   ?vecmath::Vec3,   // where the avatar first came to rest
+    since:    time::Instant,    // since when the eye has stayed by the mark
+}
+
+// The camera's eye, which goes with the avatar: the walk itself, where the keys held say only what is asked of it.
+fn eye_of(walker: *Walker) -> vecmath::Vec3 {
+    let mut chase = walker.driving.chase orelse panic("no camera follows the avatar")
+    return follow::free_view(&mut chase).eye
+}
+
+// Whether the avatar has walked a metre since first looked at.
+fn walks_off(data: *u8) {
+    let mut walker = #cast(*mut Walker, data)
+    let eye = eye_of(walker)
+    if let mark = walker.mark and vecmath::length(eye - mark) > 1.0 {
+        set walker.mark = none
+        answer(true)
+    } else {
+        if walker.mark == none {
+            set walker.mark = some(eye)
+        }
+        answer(false)
+    }
+}
+
+// Whether the avatar has stayed within 0.3 m for half a second, which one that walks does not.
+fn rests(data: *u8) {
+    let mut walker = #cast(*mut Walker, data)
+    let eye = eye_of(walker)
+    if let mark = walker.mark and vecmath::length(eye - mark) < 0.3 {
+        let still = walker.since.elapsed().secs() >= 0.5
+        if still {
+            if walker.rested == none {
+                set walker.rested = walker.mark
+            }
+            set walker.mark = none
+        }
+        answer(still)
+    } else {
+        set walker.mark  = some(eye)
+        set walker.since = time::Instant.now()
+        answer(false)
+    }
+}
+
+// Whether the avatar is still where it first came to rest, which one that has walked since is not, though it stands again.
+fn by_its_place(data: *u8) {
+    let walker = #cast(*Walker, data)
+    let rested = walker.rested orelse panic("the avatar has not rested")
+    answer(vecmath::length(eye_of(walker) - rested) < 0.3)
+}
+
+fn walks(data: *u8) {
+    let walker = #cast(*Walker, data)
+    answer(walking(walker.on_stage, walker.driving) == 1.0)
+}
+
+fn stands(data: *u8) {
+    let walker = #cast(*Walker, data)
+    answer(walking(walker.on_stage, walker.driving) == 0.0)
+}
+
+// Two moves that wait for nothing: they hold the key to walk forward with, and let it go, on the window's own thread.
+fn holds_forward(_data: *u8) {
+    hold_key(int(sdl3::SCANCODE_W))
+    answer(true)
+}
+
+fn lets_forward_go(_data: *u8) {
+    hold_key(int(sdl3::SCANCODE_W), held = false)
+    answer(true)
+}
+
+fn mouse_held(data: *u8) {
+    answer(#unsafe sdl3::get_window_relative_mouse_mode(#cast(*stage::Stage, data).view.win))
+}
+
+fn mouse_free(data: *u8) {
+    answer(not (#unsafe sdl3::get_window_relative_mouse_mode(#cast(*stage::Stage, data).view.win)))
+}
+
+fn outside_pasted(data: *u8) {
+    answer(front_of(data).page.outside != none)
+}
+
+fn line_copied(data: *u8) {
+    answer(front_of(data).page.copied == some(true))
+}
+
+// The page over a live battle has the keys and the mouse, as the options have: a key to walk with that is held as it opens
+// or pressed over it does not walk, nor after "Back to the battle" until it is let go, and the mouse is free.
+#alloc fn test_the_page_over_a_battle_takes_the_keys_and_frees_the_mouse() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let seats   = [1]net_content::Seat[fixture.battle.seat orelse panic("spar has no seat")]
+    let words   = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, seats.slice(0, 1))
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        let mut walker  = Walker(on_stage = on_stage, driving = &driving, mark = none, rested = none, since = time::Instant.now())
+        let seen  = #cast(*u8, &mut walker)
+        let moves = [
+            Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(fought),
+            Move.Until(mouse_held), Move.Until(holds_forward), Move.Of(holds = walks, data = seen),
+            Move.Of(holds = walks_off, data = seen),
+            GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(host_over),
+            Move.Until(mouse_free), Move.Of(holds = stands, data = seen), Move.Of(holds = rests, data = seen),
+            // pressed anew over the page
+            Move.Until(lets_forward_go), Move.Until(holds_forward), Move.Of(holds = stands, data = seen),
+            Move.Of(holds = rests, data = seen), Move.Of(holds = by_its_place, data = seen), Move.Until(mouse_free),
+            // Paste for the address outside, Copy the line for home, and Back to the battle
+            DOWNWARD, PRESS, Move.Until(outside_pasted), UPWARD, PRESS, Move.Until(line_copied),
+            UPWARD, UPWARD, PRESS, Move.Until(fought), Move.Until(mouse_held),
+            Move.Of(holds = stands, data = seen), Move.Of(holds = rests, data = seen), Move.Of(holds = by_its_place, data = seen),
+            Move.Until(lets_forward_go), Move.Until(holds_forward), Move.Of(holds = walks, data = seen),
+        ]
+        #alloc on_the_clipboard(&mut alloc, "203.0.113.7")
+        #alloc worked(&mut rounds, moves.slice(0, moves.len()), closes = true)
+        let line: Str = screened.page.home orelse ""
+        let there     = #alloc clipboard::text(&mut alloc) == line
+        assert(there, "the line for home is not on the clipboard")
+    })
+}
+
+// How many battles the friend has been taken into and has heard of.
+let SHOWN = thread::AtomicInt(0)
+
+// What a second client, with no window, is made of. Its memory is made for it: a thread of its own makes none.
+struct Friend {
+    fixture: *HeadlessFixture,
+    peer:    udp::Peer,
+    code:    invite::Code,
+    kept:    *mut mem::Arena,
+    held:    *mut mem::Arena,   // of one battle
+    frame:   *mut mem::Arena,
+    stop:    *thread::AtomicBool,
+}
+
+// Asks its host for a place, takes in what the host sends, and, when the host is a new one, asks it again with no word from
+// anyone, until it is told to stop.
+fn follow_host(mut friend: Friend) -> int {
+    let fixture = friend.fixture
+    let battle  = &fixture.battle
+    let digest  = net_content::agreed_digest(&fixture.net, &battle.content)
+    let mut keep   = mut friend.kept.allocator()
+    let own asking = served::Asking.start(&mut keep, friend.peer, digest, some(0), &fixture.net, code = friend.code) orelse err {
+        panic("the friend: ${err}")
+    }
+    loop {
+        mut friend.held.free_all()
+        let mut lasting = mut friend.held.allocator()
+        while asking.took_in == none and not friend.stop.load() {
+            mut friend.frame.free_all()
+            let mut scratch = mut friend.frame.allocator()
+            mut asking.step(&mut keep, &mut lasting, &mut scratch) orelse err { panic("the friend asks: ${err}") }
+            // the next host holds another battle, and asks who the player is in that one
+            if asking.wanted_key() != none {
+                mut asking.give_key(0, &mut keep, &mut scratch) orelse err { panic("the friend's key: ${err}") }
+            }
+            os::sleep(0.005)
+        }
+        let accepted = asking.took_in orelse {
+            served::give_up(own asking)
+            return 0
+        }
+        let own client = served::Served.join(&mut lasting, own asking, accepted, &battle.content, &fixture.net, battle.sides.slice(0, battle.sides.len()), battle.banners.slice(0, battle.banners.len()), &fixture.drawn, &fixture.dressed, measure = false, played = true) orelse err {
+            panic("the friend's join: ${err}")
+        }
+        let mut out   = Array[battle_view::AgentView].with_len(&mut lasting, client.agents())
+        let mut heard = false
+        while not client.begun_anew() and not friend.stop.load() {
+            mut friend.frame.free_all()
+            let mut scratch = mut friend.frame.allocator()
+            let _ = mut client.take(&mut lasting, &mut scratch, 0.005, mut out.slice(0, out.len())) orelse err {
+                panic("the friend hears: ${err}")
+            }
+            // a snapshot of this battle has come
+            if client.battle_s() != none and not heard {
+                set heard = true
+                let _ = SHOWN.add(1)
+            }
+            os::sleep(0.005)
+        }
+        if friend.stop.load() {
+            served::close(own client, &mut keep, leaves = false)
+            return 0
+        }
+        set asking = own served::Asking.again(own client, &fixture.net)
+    }
+}
+
+fn friend_in_first(_data: *u8) {
+    answer(SHOWN.load() >= 1)
+}
+
+fn friend_in_next(_data: *u8) {
+    answer(SHOWN.load() >= 2)
+}
+
+// A friend who has asked since before Begin is in the host's battle beside its player, and, that battle ended and the next
+// begun from the screen, in that one too with nothing done on their side: the port and the code are the run's.
+#alloc fn test_a_friend_is_in_each_battle_the_host_begins() {
+    let mut arena        = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc        = mut arena.allocator()
+    let mut feed_arena   = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let mut friend_kept  = #alloc mem::Arena.create(16 * mem::MB, name = "the friend's")
+    let mut friend_held  = #alloc mem::Arena.create(64 * mem::MB, name = "the friend's battle")
+    let mut friend_frame = #alloc mem::Arena.create(8 * mem::MB, name = "the friend's frame")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let seats   = [net_content::Seat(formation = 0, member = 0), net_content::Seat(formation = 1, member = 0)]
+    let words   = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let code    = invite::Code.drawn()
+    let moves   = [
+        Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(fought),
+        Move.Until(friend_in_first),
+        // End the battle, and begin the next
+        GO_BACK, Move.Until(options_over_battle), UPWARD, UPWARD, PRESS, Move.Until(host_over), UPWARD, PRESS,
+        Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(fought),
+        Move.Until(friend_in_next),
+    ]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, seats.slice(0, seats.len()))
+    set screened.code = some(code)
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        let stop = thread::AtomicBool(false)
+        let own friend = #alloc thread::spawn(follow_host, Friend(fixture = &fixture, peer = udp::Peer(address = udp::LOOPBACK, port = screened.port), code = code, kept = &mut friend_kept, held = &mut friend_held, frame = &mut friend_frame, stop = &stop))
+        #alloc worked(&mut rounds, moves.slice(0, moves.len()), closes = true)
+        stop.store(true)
+        let _ = thread::join(own friend)
+    })
+}
+
+// A port that another program holds is told on the first page, and once it is let go the same screen hosts.
+#alloc fn test_a_port_that_is_taken_is_told_on_the_first_page_and_hosting_works_once_it_is_free() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc      = mut arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let seats   = [1]net_content::Seat[fixture.battle.seat orelse panic("spar has no seat")]
+    let words   = start::Words.load(&mut alloc, "content/render", "Escape") orelse err { panic("${err}") }
+    let refused = [Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(first_says)]
+    let begun   = [Move.Until(first_up), DOWNWARD, DOWNWARD, PRESS, Move.Until(host_up), UPWARD, PRESS, Move.Until(fought)]
+
+    let mut screened = #alloc screened_for(&mut alloc, &words, seats.slice(0, 1))
+    #alloc on_a_stage(&fixture, front = some(&mut screened), { mut on_stage, shapes, painted, _ =>
+        let options = Options.parse(&mut alloc, []) orelse err { panic("${err}") }
+        let mut driving = played(&fixture)
+        let mut desk    = seek::open_desk(&mut alloc, unanswered)
+        let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        let own other   = udp::Socket.open(&mut alloc, 0, screened.port) orelse err { panic("${err}") }
+        #alloc worked(&mut rounds, refused.slice(0, refused.len()), closes = true)
+        let says: Str = screened.page.says orelse ""
+        assert(says.contains(fmt(&mut alloc, "UDP port ${screened.port}").as_str()), "the first page says '${says}'")
+        udp::close(own other)
+        #alloc worked(&mut rounds, begun.slice(0, begun.len()), closes = true)
+    })
+}

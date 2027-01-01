@@ -14,4 +14,4 @@ A frame loop can take its feed as a block and still fail its caller, but the cal
 The function that takes the block is not guarded so. If it holds an own value while it runs the block, and the block returns, whatever stands after the block in it is skipped, the use of that value too: a file stays open, a lock held. The compiler (pomar 0.2.0) says nothing. A small program of its own shows it, with the block run directly and through a second such function.
 
 ## Why it matters
-Language semantics to know before designing callback-heavy code. A function that takes a block should borrow what must be closed and leave the closing to its caller.
+Language semantics to know before designing callback-heavy code. A function that takes a block should borrow what must be closed and leave the closing to its caller. Where the program goes on after a failure, as from a battle back to the start screen, a skipped end no longer shows at once, since the process does not clean up behind it: threads and sockets pile up. There the block keeps its error and ends as usual, and the error is given once the call has returned.

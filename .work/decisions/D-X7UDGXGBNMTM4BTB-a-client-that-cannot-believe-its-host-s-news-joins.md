@@ -24,7 +24,7 @@ A client that did not listen for a while blamed the host for its own absence. Th
 ## Decision
 - News from further on than the counted silence explains is neither believed nor thrown away for good: the client joins again with the player's key, and believes it once the host has answered to that key.
 - The time between two frames counts towards the silence up to `listen_most_ms`; what is beyond that the client stood still for.
-- While a player watches, the client listens for as long as they wait. After `silence_ms` it only tells them how to close the game. Any other run ends there.
+- While a player watches, the client listens for as long as they wait. After `silence_ms` it only tells them how to go back (D-S5LQUYPVUUYOOOAD). Any other run ends there.
 - The player's avatar stands once nothing has been heard for `extrapolation_ms`: on their screen when the host is silent, as the soldiers do, and on the host when the player is, which their screen takes from the host's own word (D-AGRXALHK7P2ESDDY). One value says it for both.
 
 ## Why
