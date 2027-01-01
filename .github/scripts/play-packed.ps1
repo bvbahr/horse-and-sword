@@ -1,6 +1,7 @@
-# Packs the zip, unpacks it where a player might and plays from it as unpacked: alone, and against its server by the line
-# that prints. The runner has the compiler, its runtime and SDL, which a player's machine has not: what the programs
-# import is for `mise run pack` to judge, and here nothing but Windows' own folders is on PATH.
+# Packs the zip, unpacks it where a player might and plays from it as unpacked: alone, against its server by the line
+# that prints, and by a double click (check-double-click.ps1). The runner has the compiler, its runtime and SDL, which a
+# player's machine has not: what the programs import is for `mise run pack` to judge, and here nothing but Windows' own
+# folders is on PATH.
 param(
     # the folder of Mesa's opengl32.dll and its driver, which only this GPU-less runner needs
     [Parameter(Mandatory)] [string] $Mesa
@@ -110,3 +111,7 @@ $resumed = Start-Typed "resumed" "$hosting --seconds 1 --resume battle.save"
 if (-not $resumed.WaitForExit($deadlineS * 1000)) { $resumed.Kill($true); throw "the resumed server went on" }
 Write-Host (Get-Log "$logs\resumed.err")
 if ($resumed.ExitCode -ne 0 -or (Get-Log "$logs\resumed.err") -notmatch "host: resumed from") { throw "the battle did not go on from its save" }
+
+# the client as the pack built it, before the manifest went into the one in the zip
+$plain = Join-Path (Split-Path $zip.FullName) "build/client.exe"
+& (Join-Path $PSScriptRoot "check-double-click.ps1") -Folder $folder -Plain $plain -Pictures (Join-Path $env:RUNNER_TEMP "double-click-pictures")

@@ -72,13 +72,23 @@ function Start-Logged([string] $program, [string[]] $arguments, [string] $log) {
     Keep-Process (Start-Process $program -ArgumentList $arguments -PassThru -RedirectStandardError $log -RedirectStandardOutput "$log.out")
 }
 
+# Gives the process that $parent started to run $program, once it is there.
+function Get-Child($parent, [string] $program) {
+    $name = Split-Path $program -Leaf
+    $of = "ParentProcessId = $($parent.Id) AND Name = '$name'"
+    Wait-Until { Get-CimInstance Win32_Process -Filter $of } "$($parent.Name) started no $name"
+    Keep-Process (Get-Process -Id (Get-CimInstance Win32_Process -Filter $of).ProcessId)
+}
+
 # Starts a program in the classic console, whose selected text holds whoever writes to it, as Windows Terminal's does not.
 function Start-InConsole([string] $program, [string[]] $arguments) {
-    $holder = Keep-Process (Start-Process conhost.exe -ArgumentList (@($program) + $arguments) -PassThru)
-    $name = Split-Path $program -Leaf
-    $of = "ParentProcessId = $($holder.Id) AND Name = '$name'"
-    Wait-Until { Get-CimInstance Win32_Process -Filter $of } "conhost started no $name"
-    Keep-Process (Get-Process -Id (Get-CimInstance Win32_Process -Filter $of).ProcessId)
+    Get-Child (Keep-Process (Start-Process conhost.exe -ArgumentList (@($program) + $arguments) -PassThru)) $program
+}
+
+# The same for the client, started there by a shell, as at a player's prompt: one that is alone on its console lets go of
+# it (core/console).
+function Start-ClientInConsole([string[]] $arguments) {
+    Get-Child (Start-InConsole "cmd.exe" (@("/d", "/c", $Client) + $arguments)) $Client
 }
 
 # Runs a script of ours in a pwsh of its own, which may give up its console for another's, and gives what it said.
@@ -230,7 +240,7 @@ function Test-HeldClient {
     $playing = $null
     try {
         # frames are paced as a display would, so that the run outlasts the case on a quick card too
-        $playing = Start-InConsole $Client @("--content", $content, "--scenario", "spar_bare", "--shots", $shots, "--shot-every", "1", "--least-frame-ms", "20", "--width", "320", "--height", "180")
+        $playing = Start-ClientInConsole @("--content", $content, "--scenario", "spar_bare", "--shots", $shots, "--shot-every", "1", "--least-frame-ms", "20", "--width", "320", "--height", "180")
         # one that only watched would draw pictures and tell of them too
         Wait-Until { (Get-Screen $playing.Id) -match "first snapshot" } "the client got no snapshot of a host of its own"
         Wait-Until { @(Get-Pictured $shots).Count -ge 2 } "the client drew no picture"
