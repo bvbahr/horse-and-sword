@@ -169,30 +169,16 @@ int64_t pmr_file_open_lock(const uint8_t *path, int64_t length, int64_t *handle_
 	wchar_t wide[PATH_MOST];
 	if (!widen(path, length, wide, err_out)) return -1;
 
-	SECURITY_ATTRIBUTES sa;
-	if (!pmr_win_private_security(&sa, err_out)) return -1;
-
-	HANDLE file = CreateFileW(
-		wide,
-		GENERIC_WRITE | READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-		&sa,
-		OPEN_ALWAYS,
-		FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-		NULL
-	);
-	if (file == INVALID_HANDLE_VALUE) {
-		*err_out = (int64_t)GetLastError();
-		return -1;
-	}
-	DWORD open_err = GetLastError();
-	int already_existed = (open_err == ERROR_ALREADY_EXISTS);
+	int made = 0;
+	HANDLE file = pmr_win_open_lock_file(wide, &made, err_out);
+	if (file == INVALID_HANDLE_VALUE) return -1;
 
 	if (!validate_single_link_disk_handle(file, err_out) || !verify_persistent_acls(file, err_out)) {
+		if (made) pmr_win_remove_made(file);
 		CloseHandle(file);
 		return -1;
 	}
-	if (already_existed && !verify_owner_sid(file, err_out)) {
+	if (!made && !verify_owner_sid(file, err_out)) {
 		CloseHandle(file);
 		return -1;
 	}
@@ -208,11 +194,12 @@ int64_t pmr_file_open_lock(const uint8_t *path, int64_t length, int64_t *handle_
 	}
 
 	if (!validate_single_link_disk_handle(file, err_out) || !verify_owner_sid(file, err_out)) {
+		if (made) pmr_win_remove_made(file);
 		unlock_and_close_win(file);
 		return -1;
 	}
 
-	if (already_existed) {
+	if (!made) {
 		PACL dacl = pmr_win_private_dacl(err_out);
 		if (dacl == NULL) {
 			unlock_and_close_win(file);
@@ -331,6 +318,42 @@ int64_t pmr_lock_hard_link(const uint8_t *existing, int64_t existing_len, const 
 		*err_out = (int64_t)errno;
 		return 0;
 	}
+	return 1;
+#endif
+}
+
+// Creates an empty file at `path` that is its user's own and takes its other rights from the folder, as one the game did
+// not make would be (used by tests). On Windows an elevated program's files are the Administrators' unless it names
+// their owner. Returns 1 on success.
+int64_t pmr_lock_make_own_file(const uint8_t *path, int64_t length, int64_t *err_out) {
+#ifdef _WIN32
+	wchar_t wide[PATH_MOST];
+	if (!widen(path, length, wide, err_out)) return 0;
+	PSID user = pmr_win_user_sid(err_out);
+	if (user == NULL) return 0;
+	SECURITY_DESCRIPTOR sd;
+	if (!InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+		!SetSecurityDescriptorOwner(&sd, user, FALSE)) {
+		*err_out = (int64_t)GetLastError();
+		return 0;
+	}
+	SECURITY_ATTRIBUTES sa = {(DWORD)sizeof sa, &sd, FALSE};
+	HANDLE file = CreateFileW(wide, GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) {
+		*err_out = (int64_t)GetLastError();
+		return 0;
+	}
+	CloseHandle(file);
+	return 1;
+#else
+	char buf[PATH_MOST];
+	if (!copy_path(path, length, buf, err_out)) return 0;
+	int fd = open(buf, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, (mode_t)0644);
+	if (fd < 0) {
+		*err_out = (int64_t)errno;
+		return 0;
+	}
+	close(fd);
 	return 1;
 #endif
 }
