@@ -82,7 +82,7 @@ unset LD_LIBRARY_PATH LD_PRELOAD
 libraries=$(ldconfig -p)
 [[ $libraries != *libSDL3* ]] || fail "this system has an SDL3 of its own, so it cannot try the zip's"
 
-# alone, as a double click starts it but for the frames, from a folder that has no content
+# alone, past the start screen by its frames, from a folder that has no content
 cd "$elsewhere"
 play alone "$folder/horse-and-sword" --frames 120
 

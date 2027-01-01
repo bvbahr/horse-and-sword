@@ -4,22 +4,22 @@ horse-and-sword
 Play
 ----
 @@linux
-Double-click horse-and-sword: a battle opens with you in it. F1 shows the controls, Escape the options. To leave,
-close the window.
+Double-click horse-and-sword and press Play: a battle opens with you in it. F1 shows the controls, Escape the options.
+To leave, close the window.
 
 If your file manager does not start it, open a terminal in this folder and run
 
     ./horse-and-sword
 
 To open a terminal in this folder, right-click an empty spot in it in your file manager and choose "Open in Terminal"
-or "Open Terminal Here" (in Dolphin, press F4). Hosting and joining a battle are done there.
+or "Open Terminal Here" (in Dolphin, press F4).
 @@windows
 First unpack the whole zip: right-click it and choose "Extract All...". Started from inside the zip, the game does not
 find its content.
 
-Then double-click horse-and-sword (horse-and-sword.exe) in the unpacked folder: a battle opens with you in it. F1
-shows the controls, Escape the options. To leave, close the window. A second, black window opens beside the game and
-holds what it has to say; closing that one ends the game too.
+Then double-click horse-and-sword (horse-and-sword.exe) in the unpacked folder and press Play: a battle opens with you
+in it. F1 shows the controls, Escape the options. To leave, close the window. A second, black window opens beside the
+game and holds what it has to say; closing that one ends the game too.
 
 Windows does not know who made this program, and may say "Windows protected your PC". Press "More info", then "Run
 anyway".
@@ -29,51 +29,72 @@ for one program. Such a computer can neither play nor host unless Smart App Cont
 App & browser control). That takes its protection away from every program you run, not only this one, and on some
 computers it cannot be turned on again without installing Windows anew. If you do not want that, play on another
 computer.
-
-Hosting and joining a battle are done in PowerShell, not in Command Prompt. To open it in the game's folder: on
-Windows 11, right-click an empty spot in the folder and choose "Open in Terminal"; on Windows 10, hold Shift,
-right-click an empty spot and choose "Open PowerShell window here".
 @@both
 
 Join a friend's battle
 ----------------------
-    ./horse-and-sword --join LINE
+Your friend sends you a line. Copy it, start the game and press Join. A whole message will do, if there is only one such
+line in it. You both need the same release.
 
-where LINE is the end of the line your friend sends you: an address and a port, and for a battle opened to the
-internet a slash and the battle's code after them. You both need the same release.
+Press Join as early as you like: the game goes on trying until your friend begins. If your friend ends the battle, you
+are in their next one when it begins. To leave, press Escape, then "Leave the battle".
 
 Host a battle
 -------------
+Start the game and press Host. Send each friend the line for where they are, then press Begin. Whoever has a line can
+join until you close the game, so send it to your friends and to nobody else.
+
+For friends on your own network, copy the line under "Friends at home". A computer on two networks, or with a VPN, may
+have the wrong address in that line: copy the right one from your network settings and press Paste.
+
+For friends elsewhere, have your router forward UDP port 7777 to this computer, whose address the page names. Then
+search the web for "my IP address", copy the four numbers with dots between them and press Paste: that gives the line
+for friends outside. Some providers give a home no address that can be reached from outside. Ask yours for a public IPv4
+address then.
+
+Escape, then "Hosting", shows the lines again, and "End the battle", which ends it for everybody. A battle hosted so is
+not saved.
+@@windows
+
+When you begin, Windows Firewall may ask whether the game may be reached: allow it on private networks, or your friends
+cannot get in. It does not ask again. If you said no, open Windows Security, Firewall & network protection, "Allow an
+app through firewall", press "Change settings" and tick horse-and-sword under Private. Allowing it takes an
+administrator of the computer. If Windows calls your network public, set it to private first (Settings, Network &
+internet).
+@@both
+
+A battle that is saved
+----------------------
+The server program hosts a battle that is saved, and can go on another day. Run it in a terminal in the game's folder:
+
     ./horse-and-sword-server --hosting coop --address YOUR-ADDRESS --join-command "./horse-and-sword --join" --save battle.save
 
 @@linux
 YOUR-ADDRESS is this machine's own address on your network, such as 192.168.1.5: run `hostname -I` and take the first
 one it prints.
 @@windows
+Use PowerShell, not Command Prompt. To open it in the game's folder: on Windows 11, right-click an empty spot in the
+folder and choose "Open in Terminal"; on Windows 10, hold Shift, right-click an empty spot and choose "Open PowerShell
+window here".
+
 YOUR-ADDRESS is this machine's own address on your network, such as 192.168.1.5: run `ipconfig` and take the "IPv4
 Address" under your Wi-Fi or Ethernet adapter.
 
-The first time, Windows Firewall may ask whether the server may be reached: allow it on private networks, or your
-friends cannot get in. It does not ask again. If you said no, open Windows Security, Firewall & network protection,
-"Allow an app through firewall", press "Change settings" and tick horse-and-sword-server under Private. Allowing it
-takes an administrator of the computer. If Windows calls your network public, set it to private first (Settings,
-Network & internet). The game itself may be asked about the same way.
+Windows Firewall may ask about the server as it does about the game; it is horse-and-sword-server there.
 @@both
 
-The server prints what friends on that network type to join, and runs until you press Ctrl+C. To play in your own
-battle, join it as above from a second terminal.
+The server prints a line that friends on that network copy before they press Join, and runs until you press Ctrl+C. To
+play in your own battle, copy it yourself and press Join.
 
-Friends elsewhere
------------------
-Have your router forward UDP port 7777 to this machine, and add --internet with your router's public address, which its
-settings show, or a name that leads to it:
+For friends elsewhere, have your router forward the port as above, and add --internet with your router's public address,
+which its settings show, or a name that leads to it:
 
     ./horse-and-sword-server --hosting coop --address YOUR-ADDRESS --internet PUBLIC-ADDRESS --join-command "./horse-and-sword --join" --save battle.save
 
 The server then prints two lines that end in the battle's code, the first for friends outside and the second for this
-network. Send them to your friends and to nobody else: whoever has one can join. Forward the port only for a battle with
---internet. Without it the server asks nobody for a code: it turns away whoever comes from an address outside your
-network, but some routers and forwarding services pass strangers on under an address inside it.
+network. Send them to your friends and to nobody else: whoever has one can join. While your router forwards the port,
+run the server with --internet. Without it the server asks nobody for a code: it turns away whoever comes from an
+address outside your network, but some routers and forwarding services pass strangers on under an address inside it.
 
 The server saves the battle in battle.save, in this folder, now and then and when it ends. To go on from there, run the
 same line with --resume battle.save added. Without that a new battle begins, and its save replaces the old one.

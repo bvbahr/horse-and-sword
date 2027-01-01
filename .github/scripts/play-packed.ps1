@@ -67,7 +67,7 @@ function Wait-Played([string] $run, $process) {
     if ($process.ExitCode -ne 0 -or (Get-Log "$logs\$run.err") -notmatch "first snapshot") { throw "$run did not play" }
 }
 
-# alone, as a double click starts it but for the frames, from a folder that has no content
+# alone, past the start screen by its frames, from a folder that has no content
 Wait-Played "alone" (Start-Logged "alone" "$folder\horse-and-sword.exe" @("--frames", "120") $elsewhere)
 
 $address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
