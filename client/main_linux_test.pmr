@@ -57,14 +57,46 @@ let ANSWER = thread::AtomicInt(0)
 // A wait that only a fault makes this long.
 let FAULT_S: f64 = 60.0
 
+// Whether the window held the mouse when its thread last found the player told of a silent host.
+let MOUSE_HELD = thread::AtomicBool(false)
+
 // What is asked of the window's thread, which alone may look at the stage `data` while it draws: whether a wait is on it
-// with nothing told yet, and whether the wait's notice is there.
+// with nothing told yet, whether the wait's notice is there, whether it is the wait for the first snapshot of a host that
+// has taken the player in, whether a battle's frames are on it, whether the host has been silent for so long that the
+// player is told, and whether the options are open.
 fn nothing_told(data: *u8) {
     answer(screen_of(data).behind as options_screen::Behind.NotYet)
 }
 
 fn notice_up(data: *u8) {
     answer(screen_of(data).behind as options_screen::Behind.KeptOut)
+}
+
+fn waits_taken_in(data: *u8) {
+    let behind = screen_of(data).behind
+    answer(((behind as options_screen::Behind.NotYet) or (behind as options_screen::Behind.KeptOut)) and TAKEN_IN.load() > 0)
+}
+
+fn battle_up(data: *u8) {
+    let behind = screen_of(data).behind
+    // a wait counts its frames too, and gives the count back as it ends
+    let drawn = #cast(*stage::Stage, data).longest.has_frame()
+    answer(((behind as options_screen::Behind.Battle) or (behind as options_screen::Behind.HeldUp)) and drawn)
+}
+
+fn silence_told(data: *u8) {
+    MOUSE_HELD.store(#unsafe sdl3::get_window_relative_mouse_mode(#cast(*stage::Stage, data).view.win))
+    answer(screen_of(data).behind as options_screen::Behind.HeldUp)
+}
+
+fn options_up(data: *u8) {
+    answer(screen_of(data).open)
+}
+
+// Has the stage tell of a silent host only once the client counts it unanswered, and the key goes back: the look the game
+// ships with has its own time for the words, which a test's silence need not be.
+fn tell_when_unanswered(on_stage: *mut stage::Stage, net: *net_content::Net) {
+    set on_stage.prompt.silent_after_s = f32(net.snapshot.silence_ms) / 1000.0
 }
 
 fn screen_of(data: *u8) -> *options_screen::Screen {
@@ -260,47 +292,54 @@ fn act(hand: Hand) {
     }
 }
 
-// What a hand lets happen before it acts: a time, or a state of the stage as `holds` asks for it, the lookup `changing`
-// asked for `asked` names by then, and `lasting_s` more of it.
-enum When {
-    After: f64,
-    State: State,
+// A key's file to be looked at from a hand's thread.
+struct Probe {
+    file:  Str,
+    arena: *mut mem::Arena,
+    held:  *thread::AtomicBool,   // set if another process would be refused the file
 }
 
-struct State {
+// A hand on a thread of its own, as a wait and a battle give a test nothing to press from: once what `holds` asks of the
+// stage is so, and `count` has come to `least`, it acts again and again until it is told to `stop`.
+struct Later {
+    hand:      Hand,
     on_stage:  *stage::Stage,
     holds:     *fn(*u8),
-    asked:     int,
-    lasting_s: f64,
+    count:     *thread::AtomicInt,
+    least:     int,
+    lasting_s: f64,                    // how long the hand then lets it stand
+    probe:     ?Probe,                 // looked at before the hand does anything
+    opens:     bool,                   // the options are opened, and up, before the hand acts
+    cut:       ?*thread::AtomicBool,   // with which the host is made to fall silent, before the hand acts
+    stop:      *thread::AtomicBool,
 }
 
-// A hand on a thread of its own, as a wait and a battle give a test nothing to press from: once it is due it acts again
-// and again until it is told to `stop`.
-struct Later {
-    hand: Hand,
-    when: When,
-    cut:  ?*thread::AtomicBool,   // with which the host is then made to fall silent, before the hand acts
-    stop: *thread::AtomicBool,
+fn Later.on(hand: Hand, on_stage: *stage::Stage, holds: *fn(*u8), stop: *thread::AtomicBool) -> Later {
+    return Later(hand = hand, on_stage = on_stage, holds = holds, count = &ASKED, least = 0, lasting_s = 0.0, probe = none, opens = false, cut = none, stop = stop)
 }
 
-// Gives 0, or 1 where the state it was to wait for never came.
-fn act_later(job: Later) -> int {
+// Gives 0, or 1 where something it was to wait for never came, after which it acts all the same, so that the wait ends.
+fn act_later(mut job: Later) -> int {
     let mut missed = 0
-    let when = job.when
-    if when as When.{
-        After => os::sleep(when.value)
-        State => {
-            let state = when.value
-            if not (wait_for(state.on_stage, state.holds, job.stop) and wait_asked(state.asked, job.stop)) {
-                set missed = 1
-            }
-            os::sleep(state.lasting_s)
+    if not (wait_for(job.on_stage, job.holds, job.stop) and wait_counted(job.count, job.least, job.stop)) {
+        set missed = 1
+    }
+    os::sleep(job.lasting_s)
+    if let mut probe = job.probe {
+        let mut alloc = mut probe.arena.allocator()
+        probe.held.store(held_by_another(&mut alloc, probe.file))
+    }
+    if job.opens {
+        act(Hand.ByKey)
+        if not wait_for(job.on_stage, options_up, job.stop) {
+            set missed = 1
         }
     }
     if let cut = job.cut {
         cut.store(true)
-        // longer than the silence after which the player is told that they can go back
-        os::sleep(2.5)
+        if not wait_for(job.on_stage, silence_told, job.stop) {
+            set missed = 1
+        }
     }
     while not job.stop.load() {
         act(job.hand)
@@ -309,10 +348,10 @@ fn act_later(job: Later) -> int {
     return missed
 }
 
-// Waits until `changing` has been asked for `names` names, and says whether it was, as `wait_for` does.
-fn wait_asked(names: int, stop: *thread::AtomicBool) -> bool {
+// Waits until `count` has come to `least`, and says whether it did, as `wait_for` does.
+fn wait_counted(count: *thread::AtomicInt, least: int, stop: *thread::AtomicBool) -> bool {
     let began = time::Instant.now()
-    while ASKED.load() < names {
+    while count.load() < least {
         if stop.load() or began.elapsed().secs() > FAULT_S then return false
         os::sleep(0.005)
     }
@@ -423,8 +462,10 @@ struct Case {
             let asked = if (case.stands as Stands.Notice) and (case.wanted as field::Wanted.Address) then 5 else 0
             // the program's own host is waited for longer than any other may be silent, and still says nothing
             let lasting_s = if case.wanted as field::Wanted.OwnHost then 0.8 else 0.0
-            let when      = When.State(State(on_stage = on_stage, holds = holds, asked = asked, lasting_s = lasting_s))
-            let own later = #alloc thread::spawn(act_later, Later(hand = case.hand, when = when, cut = none, stop = &stop))
+            let mut job = Later.on(case.hand, on_stage, holds, &stop)
+            set job.least     = asked
+            set job.lasting_s = lasting_s
+            let own later = #alloc thread::spawn(act_later, mut job)
             let host = if refused then refusing_host else silent_host
             let mut looked = if case.stands as Stands.Nothing then deaf else desk
             let end = #alloc waited(&fixture, mut on_stage, mut looked, host, case.wanted, field::Field(tuning = fixture.tuning, silence_s = silence_s))
@@ -522,8 +563,9 @@ struct Case {
     let port = port_said(&place) orelse panic("the host said no port")
     let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
     let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
-    let stop  = thread::AtomicBool(false)
-    let lost  = Restarting(cut = thread::AtomicBool(false), once = thread::AtomicBool(false))
+    let stop = thread::AtomicBool(false)
+    let lost = Restarting(cut = thread::AtomicBool(false), once = thread::AtomicBool(false))
+    // the relay loses nothing of a battle that is drawn, until the host is cut off
     let loses = if drawn then Loses.Restart(&lost) else Loses.News(3600.0)
     let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = loses, stop = &stop))
 
@@ -545,19 +587,20 @@ struct Case {
             ways        = pick::FRESH,
         )
         let done = thread::AtomicBool(false)
-        // late enough for the battle to be on the screen, or for the wait for it to have begun
-        let own player = #alloc thread::spawn(act_later, Later(hand = hand, when = When.After(3.0), cut = if silent {
-            some(&lost.cut)
-        } else {
-            none
-        }, stop = &done))
+        tell_when_unanswered(mut on_stage, &fixture.net)
+        // the battle is on the screen, or the wait for it has begun
+        let mut job = Later.on(hand, on_stage, if drawn then battle_up else waits_taken_in, &done)
+        if silent {
+            set job.cut = some(&lost.cut)
+        }
+        let own player = #alloc thread::spawn(act_later, mut job)
         let through = udp::Peer(address = udp::LOOPBACK, port = front.port)
         let field   = field::Field(tuning = fixture.tuning, silence_s = 60.0)
         let played  = #alloc watch(mut on_stage, through, none, &options, &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, &mut driving, &fixture.marked, &mut feed_arena, shapes, painted, none, some(field), field::Wanted.Answer) orelse err {
             panic("the battle: ${err}")
         }
         done.store(true)
-        let _ = thread::join(own player)
+        assert(thread::join(own player) == 0, "what the hand was to wait for never came")
         let got = line(&mut alloc, played.end)
         assert(got == due, "a battle ended by ${hand}, the host silent: ${silent}, is ${got}, not ${due}")
         assert(played.watched != none, "the hand acted before the player was taken in")
@@ -566,8 +609,7 @@ struct Case {
         assert(shown == drawn, "a frame of the battle was drawn: ${shown}, not ${drawn}")
     })
 
-    // the leave is on its way through the relay
-    os::sleep(0.2)
+    assert(wait_counted(&LEFT, 1, &stop), "no leave came to the relay")
     stop.store(true)
     assert(not thread::join(own relay).failed, "the relay's sockets failed")
     udp::close(own front)
@@ -665,12 +707,12 @@ fn assert_started(keep: *mut mem::Allocator, due: int, what: Str) {
         let field   = field::Field(tuning = fixture.tuning, silence_s = 60.0)
         // a wait that is drawn and ends, so that whatever the drawing starts for itself is there
         let done = thread::AtomicBool(false)
-        let own hand          = #alloc thread::spawn(act_later, Later(hand = Hand.Closes, when = When.After(0.5), cut = none, stop = &done))
+        let own hand          = #alloc thread::spawn(act_later, Later.on(Hand.Closes, on_stage, nothing_told, &done))
         let mut window        = Window(on_stage = on_stage, watched = some(field), words = &mut feed_arena)
         let mut unheard: ?int = none
         let _ = #alloc await_port(mut window, none, &mut unheard) orelse err { panic("${err}") }
         done.store(true)
-        let _ = thread::join(own hand)
+        assert(thread::join(own hand) == 0, "what the hand was to wait for never came")
         let _ = sdl3::poll(mut on_stage.view)
         count_threads_started()
 
@@ -773,16 +815,22 @@ fn invited(port: int) -> invite::Invite {
     return invite::Invite(host = udp::Written(host = "127.0.0.1", address = some(udp::LOOPBACK), port = port), code = none)
 }
 
-// Plays one round, which the player ends by `hand` after `after_s`.
-#alloc fn round_of(rounds: *mut Rounds, asked: ?invite::Invite, hand: Hand, after_s: f64) -> Ran {
-    let stop = thread::AtomicBool(false)
-    let own later = #alloc thread::spawn(act_later, Later(hand = hand, when = When.After(after_s), cut = none, stop = &stop))
+// Plays one round, which the hand of `job` ends.
+#alloc fn played_with(rounds: *mut Rounds, asked: ?invite::Invite, mut job: Later) -> Ran {
+    let stop = job.stop
+    let own later = #alloc thread::spawn(act_later, mut job)
     let ran = #alloc mut rounds.play(asked) orelse err { panic("a round: ${err}") }
     stop.store(true)
-    let _ = thread::join(own later)
+    assert(thread::join(own later) == 0, "what the hand was to wait for never came")
     // what the hand pressed once too often is nothing to the next round
     let _ = sdl3::poll(mut rounds.on_stage.view)
     return ran
+}
+
+// Plays one round, which the player ends by `hand` once what `holds` asks of the stage is so.
+#alloc fn round_of(rounds: *mut Rounds, asked: ?invite::Invite, hand: Hand, holds: *fn(*u8)) -> Ran {
+    let stop = thread::AtomicBool(false)
+    return #alloc played_with(mut rounds, asked, Later.on(hand, rounds.on_stage, holds, &stop))
 }
 
 // Whether another process would be refused the key file at `file`.
@@ -790,31 +838,6 @@ fn held_by_another(allocator: *mut mem::Allocator, file: Str) -> bool {
     let own taken = lock::Lock.take(mut allocator, file) orelse return true
     lock::release(own taken)
     return false
-}
-
-struct Probe {
-    counted: *Counted,
-    before:  int,   // the accepts of the round before
-    file:    Str,
-    arena:   *mut mem::Arena,
-    held:    *thread::AtomicBool,
-    stop:    *thread::AtomicBool,
-}
-
-// Notes, once the host has taken the player in again, whether their key's file is held, and then closes the window.
-fn probe_and_close(mut job: Probe) -> int {
-    while job.counted.accepts.load() <= job.before and not job.stop.load() {
-        os::sleep(0.01)
-    }
-    let mut alloc = mut job.arena.allocator()
-    job.held.store(held_by_another(&mut alloc, job.file))
-    // late enough for the battle to be on the screen
-    os::sleep(2.0)
-    while not job.stop.load() {
-        act(Hand.Closes)
-        os::sleep(0.1)
-    }
-    return 0
 }
 
 // One process joins a host, leaves, and joins it again by the same line. The host is told of the leave, so the seat is
@@ -838,28 +861,24 @@ fn probe_and_close(mut job: Probe) -> int {
     let port = port_said(&place) orelse panic("the host said no port")
     let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
     let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
-    let stop    = thread::AtomicBool(false)
-    let counted = Counted(accepts = thread::AtomicInt(0), leaves = thread::AtomicInt(0))
-    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.Counted(&counted), stop = &stop))
+    let stop = thread::AtomicBool(false)
+    let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.Nothing, stop = &stop))
 
     #alloc on_a_stage(&fixture, { mut on_stage, shapes, painted, _ =>
         let options = Options.keeping(&mut alloc, file)
         let mut driving = unplayed(&fixture)
         let mut desk    = seek::open_desk(&mut alloc, unanswered)
         let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
-        let first = #alloc round_of(&mut rounds, some(invited(front.port)), Hand.Closes, 3.0)
+        let first = #alloc round_of(&mut rounds, some(invited(front.port)), Hand.Closes, battle_up)
         assert(first.shown != none, "the player was not taken in before they left")
-        // the leave is on its way through the relay
-        os::sleep(0.2)
-        assert(counted.leaves.load() > 0, "the host is not told that the player left")
+        assert(wait_counted(&LEFT, 1, &stop), "the host is not told that the player left")
         assert(not held_by_another(&mut alloc, file), "the key's file is still held when the round is over")
 
         let done = thread::AtomicBool(false)
         let held = thread::AtomicBool(false)
-        let own probe = #alloc thread::spawn(probe_and_close, Probe(counted = &counted, before = counted.accepts.load(), file = file, arena = &mut probe_arena, held = &held, stop = &done))
-        let again = #alloc mut rounds.play(some(invited(front.port))) orelse err { panic("the second round: ${err}") }
-        done.store(true)
-        let _ = thread::join(own probe)
+        let mut job = Later.on(Hand.Closes, on_stage, battle_up, &done)
+        set job.probe = some(Probe(file = file, arena = &mut probe_arena, held = &held))
+        let again     = #alloc played_with(&mut rounds, some(invited(front.port)), mut job)
         assert(again.shown != none, "the player was not taken in again")
         assert(held.load(), "the key's file is not held in the second round")
     })
@@ -886,6 +905,7 @@ fn open_files(keep: *mut mem::Allocator) -> int {
     let mut alloc       = mut arena.allocator()
     let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "feed")
     let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let mut probe_arena = #alloc mem::Arena.create(1 * mem::MB, name = "probe")
     let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
     let file    = paths::join(&mut alloc, save_folder(&mut alloc, "main_linux_test-given-up"), "player.key")
     let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
@@ -908,15 +928,24 @@ fn open_files(keep: *mut mem::Allocator) -> int {
         let mut desk    = seek::open_desk(&mut alloc, unanswered)
         let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
         // a battle first, so that whatever the first one opens for the run is there
-        let first = #alloc round_of(&mut rounds, none, Hand.Closes, 3.0)
+        let first = #alloc round_of(&mut rounds, none, Hand.Closes, battle_up)
         assert(first.shown != none, "no battle came up alone")
         let before = open_files(&mut alloc)
 
-        for host_port in [nobody, front.port] {
-            let given_up = #alloc round_of(&mut rounds, some(invited(host_port)), Hand.ByKey, 1.5)
+        let unheard = #alloc round_of(&mut rounds, some(invited(nobody)), Hand.ByKey, notice_up)
+        // a host that has had the join and taken the player in, of which the player never hears
+        let done = thread::AtomicBool(false)
+        let held = thread::AtomicBool(false)
+        let mut job = Later.on(Hand.ByKey, on_stage, notice_up, &done)
+        set job.count = &WITHHELD
+        set job.least = 1
+        set job.probe = some(Probe(file = file, arena = &mut probe_arena, held = &held))
+        let cookied   = #alloc played_with(&mut rounds, some(invited(front.port)), mut job)
+        assert(held.load(), "the key's file is not held while the join waits")
+        for given_up in [unheard, cookied] {
             assert(given_up.shown == none and (given_up.end as field::End.Left), "a wait that was to be given up ended another way")
         }
-        let alone = #alloc round_of(&mut rounds, none, Hand.Closes, 3.0)
+        let alone = #alloc round_of(&mut rounds, none, Hand.Closes, battle_up)
         assert(alone.shown != none and on_stage.longest.has_frame(), "no snapshot of the battle alone came")
         let now = open_files(&mut alloc)
         assert(now == before, "${now} files are open after two joins given up and a battle, not ${before}")
@@ -1003,11 +1032,11 @@ struct Holds {
 #alloc fn turn_of(rounds: *mut Rounds, round: int, joined: invite::Invite, unsought: invite::Invite) {
     let turn = round % 3
     let ran  = if turn == 0 {
-        #alloc round_of(mut rounds, none, Hand.Closes, 2.5)
+        #alloc round_of(mut rounds, none, Hand.Closes, battle_up)
     } else if turn == 1 {
-        #alloc round_of(mut rounds, some(joined), Hand.Closes, 2.5)
+        #alloc round_of(mut rounds, some(joined), Hand.Closes, battle_up)
     } else {
-        #alloc round_of(mut rounds, some(unsought), Hand.ByKey, 1.2)
+        #alloc round_of(mut rounds, some(unsought), Hand.ByKey, notice_up)
     }
     assert((ran.shown != none) == (turn != 2), "round ${round} showed a battle where it was not to, or none where it was")
 }
@@ -1132,35 +1161,13 @@ fn late(_allocator: *mut mem::Allocator, name: Str) -> u32 | udp::LookupError {
         let asked = invite::Invite(host = udp::Written(host = clone(&mut pasted, "a-mill"), address = none, port = port), code = none)
         // opens the options in the wait's first frame
         act(Hand.ByKey)
-        let ran = #alloc round_of(&mut rounds, some(asked), Hand.Closes, 4.0)
+        let ran = #alloc round_of(&mut rounds, some(asked), Hand.Closes, battle_up)
         assert(ran.shown != none, "the host that was asked for is not joined")
         let named  = fmt(&mut alloc, "a-mill:${port}")
         let screen = on_stage.prompt.cannot_join.of(notice::Why.NoAnswer)
         assert(screen.contains(named.as_str()), "the screen says '${screen}'")
     })
     end_host(&place, own host)
-}
-
-struct Silenced {
-    window: *u8,
-    cut:    *thread::AtomicBool,   // with which the host is made to fall silent
-    held:   *thread::AtomicBool,   // set if the window holds the mouse as the player goes back
-    stop:   *thread::AtomicBool,
-}
-
-// Has the host of a battle on the screen fall silent, and goes back from it.
-fn silence_and_go_back(job: Silenced) -> int {
-    // late enough for the battle to be on the screen
-    os::sleep(3.0)
-    job.cut.store(true)
-    // longer than the silence after which the player is told that they can go back
-    os::sleep(2.5)
-    job.held.store(#unsafe sdl3::get_window_relative_mouse_mode(job.window))
-    while not job.stop.load() {
-        act(Hand.ByKey)
-        os::sleep(0.1)
-    }
-    return 0
 }
 
 // A battle can end while the window holds the mouse, and what follows it has nobody to ask whether to let it go.
@@ -1192,12 +1199,11 @@ fn silence_and_go_back(job: Silenced) -> int {
         let mut desk   = seek::open_desk(&mut alloc, unanswered)
         let mut rounds = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
         let done = thread::AtomicBool(false)
-        let held = thread::AtomicBool(false)
-        let own player = #alloc thread::spawn(silence_and_go_back, Silenced(window = on_stage.view.win, cut = &lost.cut, held = &held, stop = &done))
-        let ran = #alloc mut rounds.play(some(invited(front.port))) orelse err { panic("a round: ${err}") }
-        done.store(true)
-        let _ = thread::join(own player)
-        assert(held.load() and ran.shown != none, "the window did not hold the mouse in a battle")
+        tell_when_unanswered(mut on_stage, &fixture.net)
+        let mut job = Later.on(Hand.ByKey, on_stage, battle_up, &done)
+        set job.cut = some(&lost.cut)
+        let ran     = #alloc played_with(&mut rounds, some(invited(front.port)), mut job)
+        assert(MOUSE_HELD.load() and ran.shown != none, "the window did not hold the mouse in a battle")
         assert(ran.end as field::End.Left, "the player did not go back")
         assert(not (#unsafe sdl3::get_window_relative_mouse_mode(on_stage.view.win)), "the window still holds the mouse")
     })
@@ -1207,19 +1213,6 @@ fn silence_and_go_back(job: Silenced) -> int {
     udp::close(own front)
     udp::close(own back)
     end_host(&place, own host)
-}
-
-// Opens the options over a battle and closes the window on them.
-fn open_and_close(stop: *thread::AtomicBool) -> int {
-    // late enough for the battle to be on the screen
-    os::sleep(2.5)
-    act(Hand.ByKey)
-    os::sleep(0.5)
-    while not stop.load() {
-        act(Hand.Closes)
-        os::sleep(0.1)
-    }
-    return 0
 }
 
 // The level of the HUD and the size of the interface a player chose in one round are theirs in the next, and what was
@@ -1244,12 +1237,11 @@ fn open_and_close(stop: *thread::AtomicBool) -> int {
         set driving.played = true
         let mut desk   = seek::open_desk(&mut alloc, unanswered)
         let mut rounds = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
+        // opens the options over the battle and closes the window on them
         let done = thread::AtomicBool(false)
-        let own hand = #alloc thread::spawn(open_and_close, &done)
-        let first = #alloc mut rounds.play(none) orelse err { panic("the first round: ${err}") }
-        done.store(true)
-        let _ = thread::join(own hand)
-        let _ = sdl3::poll(mut on_stage.view)
+        let mut job = Later.on(Hand.Closes, on_stage, battle_up, &done)
+        set job.opens = true
+        let first     = #alloc played_with(&mut rounds, none, mut job)
         assert(first.shown != none and screen.open, "the first round did not end with the options open over its battle")
 
         // what the player chose, and what is left of the battle
