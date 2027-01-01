@@ -17,7 +17,7 @@ On Linux, a player whose options lie on a disk that gives each new file a fixed 
 
 ## Scope
 In: the lock files of the save, the player's key and the options on Linux (`core/save/c/lock.c`, `client/c/choices.c`).
-Out: keeping options, a key or a save on such a disk. Each is refused on purpose, as others may read or change it there: a changed option is not kept, and a join by the internet and a host with `--save` do not start, which their texts say. Anything on Windows.
+Out: keeping options, a key or a save on such a disk. Each is refused on purpose, as others may read or change it there: a changed option is not kept, and a join and a host with `--save` do not start, which their texts say. Anything on Windows.
 
 ## Context & constraints
 - From B-HXHCDLNDYPYPMKSF, found by reading. Some network and FAT mounts give files such an owner; no player has reported it.
