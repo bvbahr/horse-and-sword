@@ -1,17 +1,22 @@
 # Starts the packed game and server as a player's double click does, and as a script does, and fails unless a double
 # click on the game leaves no console window, a start that fails is told in a box that has the keyboard, and a server
-# that fails keeps its window for a double click alone, until Enter or until the window is closed. Only Windows has such
-# windows.
+# that fails keeps its window for a double click alone, until Enter or until the window is closed. Nor may a game that
+# nobody reads lose what it says, a panic's words with it: it is to be in the player's state folder, the run before's
+# beside it, while a game in a shell or with its streams redirected makes no such file. Only Windows has such windows.
 #
 # By hand, on a Windows machine, from the repository's root, and with hands off it, as it presses keys:
 #
 #     pwsh -ExecutionPolicy Bypass -File .github/scripts/check-double-click.ps1 -Folder <unpacked zip> -Plain <client.exe>
+#         -Probe <panic_probe.exe, with the manifest> -PlainProbe <panic_probe.exe>
 param(
     # where a player has unpacked the zip to
     [Parameter(Mandatory)] [string] $Folder,
     # the client without the manifest that packing puts in: the packed one as an older Windows takes it, which passes the
     # manifest over and gives the game a console
     [Parameter(Mandatory)] [string] $Plain,
+    # toolchain/panic_probe.pmr, built with the game's manifest and without it, as the game has no way to panic
+    [Parameter(Mandatory)] [string] $Probe,
+    [Parameter(Mandatory)] [string] $PlainProbe,
     # where a picture of the desktop after each double click goes
     [string] $Pictures = (Join-Path ([IO.Path]::GetTempPath()) "double-click-pictures")
 )
@@ -43,6 +48,17 @@ Copy-Item $Plain $older
 foreach ($ours in "horse-and-sword.exe", "horse-and-sword-server.exe", "SDL3.dll") { Copy-Item (Join-Path $Folder $ours) $bare }
 
 $script:started = @()
+
+# where a game keeps what it says when nobody reads it, and where that of the run before goes (client/log_file.pmr)
+$state = Join-Path $env:LOCALAPPDATA "horse-and-sword"
+$log = Join-Path $state "log.txt"
+$logBefore = Join-Path $state "log-before.txt"
+$ordinaryEnd = "client: the game ended in the ordinary way"
+
+function Get-Kept([string] $file) { if (Test-Path $file) { [string] (Get-Content $file -Raw) } else { "" } }
+
+# what both files hold, by which a start that was to leave them alone is caught
+function Get-Both { "$(Get-Kept $log)`n--- the run before`n$(Get-Kept $logBefore)" }
 
 # Waits until $is gives something true, which it gives, and fails saying $else if it does not in time.
 function Wait-Until([scriptblock] $is, [string] $else) {
@@ -152,12 +168,80 @@ try {
     }
 
     # the packed game, and then the game as a Windows that passes its manifest over starts it
+    $marker = "check: the first double click's"
     foreach ($program in $game, $older) {
         $name = [IO.Path]::GetFileNameWithoutExtension($program)
         $playing = Start-Shown $program "game-$name"
         [Desk]::Close([IntPtr] [Desk]::Drawing($playing.Id))
         Wait-Exit $playing 0 "$name, its window closed,"
         Write-Host "${name}: a double click left no console window, and its own had the keyboard"
+        $kept = Get-Kept $log
+        Write-Host "--- log.txt`n$kept"
+        if ($kept -notmatch "horse-and-sword client: .*\(style: " -or ($kept.TrimEnd() -split "\r?\n")[-1] -ne $ordinaryEnd) {
+            throw "log.txt does not hold what $name said, to its end"
+        }
+        if ($program -eq $game) {
+            Add-Content $log $marker
+        } elseif ((Get-Kept $logBefore) -notmatch $marker -or $kept -match $marker) {
+            throw "the first double click's file is not beside the second's"
+        }
+    }
+
+    # a second game while one runs finds its file held, and plays all the same
+    $playing = Start-Shown $game "game-beside-another"
+    $held = Get-Both
+    $second = Keep-Process (Start-Process $older -ArgumentList "--frames", "30" -WorkingDirectory $Folder -PassThru)
+    Wait-Exit $second 0 "a second game, while one ran,"
+    if ((Get-Both) -cne $held) { throw "a second game changed the files of the one that runs:`n$(Get-Both)" }
+    [Desk]::Close([IntPtr] [Desk]::Drawing($playing.Id))
+    Wait-Exit $playing 0 "the first of two games, its window closed,"
+    Write-Host "a second game while one ran: it played, and left the files alone"
+
+    # A script that redirects nothing starts a game that nobody reads, so what it says is kept. In a folder that cannot
+    # be written to, it plays all the same.
+    $own = Join-Path $run "state"
+    $sealed = Join-Path $run "sealed state"
+    [void] (New-Item $own, "$sealed\horse-and-sword" -ItemType Directory -Force)
+    # S-1-1-0 is everybody, whatever Windows' language; no file made or written to
+    & "$env:SystemRoot\System32\icacls.exe" "$sealed\horse-and-sword" /deny "*S-1-1-0:(OI)(CI)(WD,AD)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls could not seal a folder" }
+    try {
+        foreach ($where in $own, $sealed) {
+            $env:XDG_STATE_HOME = $where
+            $unread = Keep-Process (Start-Process $older -ArgumentList "--frames", "30" -WorkingDirectory $Folder -PassThru)
+            Wait-Exit $unread 0 "a game nobody read, its state folder in $where,"
+        }
+    } finally {
+        Remove-Item Env:XDG_STATE_HOME -ErrorAction SilentlyContinue
+        & "$env:SystemRoot\System32\icacls.exe" "$sealed\horse-and-sword" /remove:d "*S-1-1-0" | Out-Null
+    }
+    if ((Get-Kept "$own\horse-and-sword\log.txt") -notmatch "first snapshot") { throw "a game nobody read kept nothing" }
+    if (Get-ChildItem "$sealed\horse-and-sword") { throw "a folder that cannot be written to was written to" }
+    Write-Host "a state folder that cannot be written to: the game played, and wrote nothing there"
+
+    # in a shell, which has what the game says on its screen
+    $held = Get-Both
+    $terminal = Keep-Process (Start-Process "$env:SystemRoot\System32\cmd.exe" -ArgumentList "/d", "/k", "horse-and-sword.exe --frames 30" -WorkingDirectory $Folder -PassThru)
+    Start-Sleep -Seconds $settleS
+    [void] (Wait-Until { ((Read-Console $terminal.Id "Screen") -join "`n") -match "client decode per snapshot" } "what the game said did not reach the shell's window")
+    $terminal.Kill()
+    if ((Get-Both) -cne $held) { throw "a game started in a shell touched the files:`n$(Get-Both)" }
+    Write-Host "a game started in a shell: the shell's window read what it said, and no file was touched"
+
+    # A panic, as a Windows that honours the manifest starts the program and as one that passes it over does: its words,
+    # and what it said before them.
+    foreach ($program in $Probe, $PlainProbe) {
+        $name = [IO.Path]::GetFileNameWithoutExtension($program)
+        $last = Get-Kept $log
+        $panicking = Start-FromExplorer $program
+        Wait-Exit $panicking 101 "$name, which panics on purpose,"
+        $kept = Get-Kept $log
+        Write-Host "--- log.txt`n$kept"
+        if ($kept -notmatch "said before the panic" -or $kept -notmatch "panic: panic probe: on purpose") {
+            throw "log.txt does not hold the panic of $name and what came before it"
+        }
+        if ((Get-Kept $logBefore) -cne $last) { throw "the file of the run before $name is not beside its own" }
+        Write-Host "${name}: its words and its panic's are in log.txt, and the run before's beside it"
     }
 
     $failing = Start-Shown (Join-Path $bare "horse-and-sword.exe") "failed-start"
@@ -168,10 +252,12 @@ try {
 
     # a console of its own, which is let go of, and the streams in files, which stay
     $said = Join-Path $run "redirected.err"
+    $held = Get-Both
     $redirected = Keep-Process (Start-Process $older -ArgumentList "--frames", "30" -WorkingDirectory $Folder -PassThru -RedirectStandardError $said -RedirectStandardOutput "$said.out")
     Wait-Exit $redirected 0 "the game a script started"
     if ((Get-Content $said -Raw) -notmatch "first snapshot") { throw "what the game said did not reach the script's file:`n$(Get-Content $said -Raw)" }
-    Write-Host "the game a script started with its streams redirected: the script read what it said"
+    if ((Get-Both) -cne $held) { throw "a game with its streams redirected touched the files:`n$(Get-Both)" }
+    Write-Host "the game a script started with its streams redirected: the script read what it said, and no file was touched"
 
     $server = Start-Held "server-failed"
     [Desk]::Front([IntPtr] [long] (Read-Console $server.Id "Window" | Select-Object -Last 1))
