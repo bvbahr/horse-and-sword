@@ -814,13 +814,18 @@ struct Underway {
     ack: uplink::Ack,
 }
 
-// One player of the shipped 5,000-agent battle, told over a line that takes `LINE_TICKS` there and back.
+// One player of the shipped 5,000-agent battle, told over a line that takes `round_trip` ticks there and back.
 struct Line {
-    net:      content::Net,
-    w:        world::World,
-    host:     Host,
-    client:   Client,
-    underway: Array[Underway],
+    net:        content::Net,
+    w:          world::World,
+    host:       Host,
+    client:     Client,
+    underway:   Array[Underway],
+    round_trip: int,         // LINE_TICKS unless a test says otherwise
+    hears:      int,         // a datagram of more bytes is lost on the way to the player
+    loses:      int,         // of ten datagrams on their way to the player, how many are lost
+    rng:        rand::Rng,   // which
+    takings:    int,         // how many times a second the client takes its confirmations, 0 to confirm each block by itself
 }
 
 let LINE_TICKS = 3
@@ -837,15 +842,21 @@ fn Line.make(allocator: *mut mem::Allocator) -> Line {
     let loaded = content::Scenario.load(mut allocator, "content/net", "content/battle", "eight") orelse panic("eight scenario refused")
     let w      = world::World.spawn(mut allocator, &loaded.battle)
     return Line(
-        host     = Host.make(mut allocator, &w, &net, 1),
-        client   = Client.make(mut allocator, &net, w.count, w.tuning.tick_hz),
-        net      = net,
-        w        = w,
-        underway = Array[Underway].with_cap(mut allocator, 256),
+        host       = Host.make(mut allocator, &w, &net, 1),
+        client     = Client.make(mut allocator, &net, w.count, w.tuning.tick_hz),
+        net        = net,
+        w          = w,
+        underway   = Array[Underway].with_cap(mut allocator, 256),
+        round_trip = LINE_TICKS,
+        hears      = net.wire.datagram_bytes,
+        loses      = 0,
+        rng        = rand::Rng(20261231),
+        takings    = 0,
     )
 }
 
-// Plays one tick, every agent marching. While the line is `whole` what the host sends arrives and is confirmed.
+// Plays one tick, every agent marching. While the line is `whole` what the host sends arrives and is confirmed, save
+// what the line is too narrow for or loses.
 fn pass(line: *mut Line, allocator: *mut mem::Allocator, whole: bool) -> Told {
     set line.w.tick += 1
     let tick = line.w.tick
@@ -861,20 +872,28 @@ fn pass(line: *mut Line, allocator: *mut mem::Allocator, whole: bool) -> Told {
     }
     let _ = mut line.underway.remove_where({ said => said.at <= tick })
     let mut told = Told(blocks = Array[int].with_cap(mut allocator, 160), held = 0, bits = 0)
-    if not line.host.is_due(tick) {
-        return told
-    }
-    // what the line loses is read all the same, by a client that says nothing of it
-    for bytes in snapshot_of(&mut line.host, mut allocator, &line.w) {
-        let said = bytes.len() + SAID_BYTES
-        set told.held += held_bytes(said)
-        set told.bits += (said + line.net.wire.udp_ip_header_bytes) * 8
-        if whole {
-            let landed = mut line.client.receive(mut allocator, bytes.slice(0, bytes.len())) orelse panic("a datagram of tick ${tick} is refused")
-            for block in landed.blocks {
-                mut told.blocks.push(mut allocator, block)
-                mut line.underway.push(mut allocator, Underway(at = tick + LINE_TICKS, ack = uplink::Ack(tick = tick, first_block = block, blocks = 1)))
+    if line.host.is_due(tick) {
+        for bytes in snapshot_of(&mut line.host, mut allocator, &line.w) {
+            let said = bytes.len() + SAID_BYTES
+            set told.held += held_bytes(said)
+            set told.bits += (said + line.net.wire.udp_ip_header_bytes) * 8
+            if whole and said <= line.hears and mut line.rng.intn(10) >= line.loses {
+                let landed = mut line.client.receive(mut allocator, bytes.slice(0, bytes.len())) orelse panic("a datagram of tick ${tick} is refused")
+                for block in landed.blocks {
+                    mut told.blocks.push(mut allocator, block)
+                    if line.takings == 0 {
+                        mut line.underway.push(mut allocator, Underway(at = tick + line.round_trip, ack = uplink::Ack(tick = tick, first_block = block, blocks = 1)))
+                    }
+                }
             }
+        }
+    }
+    if line.takings > 0 {
+        let tick_hz = line.w.tuning.tick_hz
+        for _ in tick * line.takings / tick_hz..(tick + 1) * line.takings / tick_hz {
+            mut line.underway.extend_as(mut allocator, mut line.client.take_acks(mut allocator), { ack =>
+                Underway(at = tick + line.round_trip, ack = ack)
+            })
         }
     }
     return told
@@ -965,6 +984,97 @@ fn is_near(line: *Line, block: int) -> bool {
             for block in 0..blocks {
                 let its_turn = (turn + block) % net.snapshot.far_every == 0
                 assert(told.blocks.contains(block) == (its_turn or is_near(&line, block)), "with the link well after ${quiet.kind}, block ${block} is sent: ${told.blocks.contains(block)}")
+            }
+        }
+    }
+}
+
+// A player whose line loses every large datagram confirms what comes in small ones, each of which calls the rest lost.
+// They are sent no more than the budget in any second, less once it shows that the rest does not arrive, and the whole
+// battle within about two seconds of the line carrying it again.
+#alloc fn test_a_player_who_hears_only_small_datagrams_is_sent_less_until_the_large_ones_arrive() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut line      = Line.make(&mut allocator)
+    // the shorter the line, the sooner each confirmation lets the rest go again
+    set line.round_trip = 1
+    set line.hears      = 600
+    let tick_hz         = line.w.tuning.tick_hz
+    let blocks          = line.client.blocks()
+    let budget          = f64(line.net.budgets.upload_mbit_per_player) * 1000000.0
+    let mut second = Array[int].with_len(&mut allocator, tick_hz)
+    let mut heard  = 0
+    for index in 0..5 * tick_hz {
+        let told = pass(&mut line, &mut allocator, whole = true)
+        set heard += told.blocks.len()
+        set second[index % tick_hz] = told.bits
+        let mut bits = 0
+        for sent in second {
+            set bits += sent
+        }
+        assert(f64(bits) <= budget, "the player is sent ${bits} bits in the second to tick ${line.w.tick}")
+        assert((index < 3 * tick_hz - 1) or (f64(bits) <= budget / 2.0), "the player is still sent ${bits} bits in the second to tick ${line.w.tick}")
+    }
+    assert(heard > 0 and (heard < blocks * 5), "the line brings the small datagrams alone (${heard} blocks of ${blocks} in five seconds)")
+
+    set line.hears = line.net.wire.datagram_bytes
+    let mut got = Array[bool].with_len(&mut allocator, blocks)
+    for _ in 0..2 * tick_hz {
+        for block in pass(&mut line, &mut allocator, whole = true).blocks {
+            set got[block] = true
+        }
+    }
+    for block in 0..blocks {
+        assert(got[block], "two seconds after the line carries the large datagrams again the player has not had block ${block}")
+    }
+}
+
+// A player far from everybody is sent half the far blocks at each snapshot, each one a confirmation of its own, which
+// is more than a client that draws slowly can say before the next snapshot, and more than one packet carries. On a good
+// line they are all the same never taken for one who does not hear: no block they hold goes whole again.
+#alloc fn test_a_player_on_a_good_line_is_never_counted_as_not_hearing_at_any_frame_rate() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    for takings in [60, 30, 20, 15] {
+        let mut line = Line.make(&mut allocator)
+        set line.takings = takings
+        set line.w.x[0]  = 0.0
+        set line.w.y[0]  = 0.0
+        // three times as long as the host holds what it sent, so that what is never confirmed goes whole again
+        for _ in 0..3 * line.net.snapshot.history {
+            let _ = pass(&mut line, &mut allocator, whole = true)
+            let in_vain = line.host.books[0].in_vain
+            assert(in_vain == 0, "with ${takings} takings a second, ${in_vain} blocks have gone whole again at tick ${line.w.tick}")
+        }
+        mut arena.free_all()
+        set allocator = mut arena.allocator()
+    }
+}
+
+// A line that merely loses datagrams, three in ten of them, is not taken for one that carries no large ones: after the
+// join and after a cut, short and long lines alike, nothing that is known to be lost is left waiting.
+#alloc fn test_a_lossy_line_is_sent_every_lost_block_again_at_once() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    for round_trip in [LINE_TICKS, 2 * LINE_TICKS] {
+        let mut line = Line.make(&mut allocator)
+        set line.round_trip = round_trip
+        set line.loses      = 3
+        let tick_hz         = line.w.tuning.tick_hz
+        let blocks          = line.client.blocks()
+        for index in 0..6 * tick_hz {
+            let whole = (index < 2 * tick_hz) or (index >= 4 * tick_hz)
+            if not whole {
+                mut line.client.vouch(line.w.tick)
+            }
+            let _ = pass(&mut line, &mut allocator, whole = whole)
+            if not line.host.is_due(line.w.tick) or not line.host.in_reach(0) {
+                continue
+            }
+            let book = &line.host.books[0]
+            for block in 0..blocks {
+                let lost = baseline(&line.host, book, line.w.tick, block) == 0 and book.sent_at[block] < book.confirmed
+                assert(not lost, "with ${round_trip} ticks there and back, block ${block} is known to be lost and is not sent at tick ${line.w.tick}")
             }
         }
     }
