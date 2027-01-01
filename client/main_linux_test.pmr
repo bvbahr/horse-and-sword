@@ -3,6 +3,7 @@
 // Linux's alone, and push their events as the window system would.
 import "std/os"
 import "std/thread"
+import "std/time"
 import "vendor/sdl3"
 import "../core/net/content" as net_content
 import "../core/net/serve"
@@ -44,6 +45,56 @@ fn push(kind: u32, key: i32) {
     set event.raw[0] = u64(kind)
     set event.raw[3] = u64(#cast(u32, key))
     assert(#unsafe post_event(&mut event), "SDL takes no event")
+}
+
+// SDL's way to have the window's thread do something as it takes its events, between two of its frames.
+#link("SDL_RunOnMainThread") extern fn run_on_window_thread(job: *#unsafe fn(*u8), data: *u8, wait: bool) -> bool
+
+// What the window's thread last answered: 0 while it has not, 1 for no, 2 for yes. One thread asks at a time, and each
+// test has a process of its own.
+let ANSWER = thread::AtomicInt(0)
+
+// A wait that only a fault makes this long.
+let FAULT_S: f64 = 60.0
+
+// What is asked of the window's thread, which alone may look at the stage `data` while it draws: whether a wait is on it
+// with nothing told yet, and whether the wait's notice is there.
+fn nothing_told(data: *u8) {
+    answer(screen_of(data).behind as options_screen::Behind.NotYet)
+}
+
+fn notice_up(data: *u8) {
+    answer(screen_of(data).behind as options_screen::Behind.KeptOut)
+}
+
+fn screen_of(data: *u8) -> *options_screen::Screen {
+    let on_stage = #cast(*stage::Stage, data)
+    return on_stage.options orelse panic("the stage has no options screen")
+}
+
+fn answer(yes: bool) {
+    ANSWER.store(if yes {
+        2
+    } else {
+        1
+    })
+}
+
+// Asks the window's thread between its frames, again and again, whether what `holds` asks of `on_stage` is so, until it
+// is: no test goes by how long a machine takes. It gives up when told to `stop`, and past a bound that only a fault
+// reaches, and says then that it never was.
+fn wait_for(on_stage: *stage::Stage, holds: *fn(*u8), stop: *thread::AtomicBool) -> bool {
+    let began = time::Instant.now()
+    loop {
+        ANSWER.store(0)
+        assert(#unsafe run_on_window_thread(holds, #cast(*u8, on_stage), false), "SDL takes no job for the window's thread")
+        while ANSWER.load() == 0 {
+            if stop.load() or began.elapsed().secs() > FAULT_S then return false
+            os::sleep(0.005)
+        }
+        if ANSWER.load() == 2 then return true
+        os::sleep(0.005)
+    }
 }
 
 // What of the content a stage draws with.
@@ -209,17 +260,43 @@ fn act(hand: Hand) {
     }
 }
 
-// A hand on a thread of its own, as a wait and a battle give a test nothing to press from: after `after_s` it acts again
-// and again until it is told to `stop`.
-struct Later {
-    hand:    Hand,
-    after_s: f64,
-    cut:     ?*thread::AtomicBool,   // with which the host is then made to fall silent, before the hand acts
-    stop:    *thread::AtomicBool,
+// What a hand lets happen before it acts: a time, or a state of the stage as `holds` asks for it, the lookup `changing`
+// asked for `asked` names by then, and `lasting_s` more of it.
+enum When {
+    After: f64,
+    State: State,
 }
 
+struct State {
+    on_stage:  *stage::Stage,
+    holds:     *fn(*u8),
+    asked:     int,
+    lasting_s: f64,
+}
+
+// A hand on a thread of its own, as a wait and a battle give a test nothing to press from: once it is due it acts again
+// and again until it is told to `stop`.
+struct Later {
+    hand: Hand,
+    when: When,
+    cut:  ?*thread::AtomicBool,   // with which the host is then made to fall silent, before the hand acts
+    stop: *thread::AtomicBool,
+}
+
+// Gives 0, or 1 where the state it was to wait for never came.
 fn act_later(job: Later) -> int {
-    os::sleep(job.after_s)
+    let mut missed = 0
+    let when = job.when
+    if when as When.{
+        After => os::sleep(when.value)
+        State => {
+            let state = when.value
+            if not (wait_for(state.on_stage, state.holds, job.stop) and wait_asked(state.asked, job.stop)) {
+                set missed = 1
+            }
+            os::sleep(state.lasting_s)
+        }
+    }
     if let cut = job.cut {
         cut.store(true)
         // longer than the silence after which the player is told that they can go back
@@ -229,7 +306,17 @@ fn act_later(job: Later) -> int {
         act(job.hand)
         os::sleep(0.1)
     }
-    return 0
+    return missed
+}
+
+// Waits until `changing` has been asked for `names` names, and says whether it was, as `wait_for` does.
+fn wait_asked(names: int, stop: *thread::AtomicBool) -> bool {
+    let began = time::Instant.now()
+    while ASKED.load() < names {
+        if stop.load() or began.elapsed().secs() > FAULT_S then return false
+        os::sleep(0.005)
+    }
+    return true
 }
 
 // What has come of a wait when the player ends it.
@@ -330,14 +417,19 @@ struct Case {
             if case.stands as Stands.Behind {
                 act(Hand.ByKey)
             }
-            let after_s = if case.stands as Stands.Nothing then 0.8 else 1.5
-            let own later = #alloc thread::spawn(act_later, Later(hand = case.hand, after_s = after_s, cut = none, stop = &stop))
-            let host = if refused then refusing_host else silent_host
             ASKED.store(0)
+            let holds: *fn(*u8) = if case.stands as Stands.Nothing then nothing_told else notice_up
+            // the fifth name is asked for once what the system said of the fourth, which the notice is to say, is taken
+            let asked = if (case.stands as Stands.Notice) and (case.wanted as field::Wanted.Address) then 5 else 0
+            // the program's own host is waited for longer than any other may be silent, and still says nothing
+            let lasting_s = if case.wanted as field::Wanted.OwnHost then 0.8 else 0.0
+            let when      = When.State(State(on_stage = on_stage, holds = holds, asked = asked, lasting_s = lasting_s))
+            let own later = #alloc thread::spawn(act_later, Later(hand = case.hand, when = when, cut = none, stop = &stop))
+            let host = if refused then refusing_host else silent_host
             let mut looked = if case.stands as Stands.Nothing then deaf else desk
             let end = #alloc waited(&fixture, mut on_stage, mut looked, host, case.wanted, field::Field(tuning = fixture.tuning, silence_s = silence_s))
             stop.store(true)
-            let _ = thread::join(own later)
+            assert(thread::join(own later) == 0, "${case.what}: what the hand was to wait for never came")
 
             let why: ?notice::Why = if case.stands as Stands.{
                 Nothing => none
@@ -454,7 +546,7 @@ struct Case {
         )
         let done = thread::AtomicBool(false)
         // late enough for the battle to be on the screen, or for the wait for it to have begun
-        let own player = #alloc thread::spawn(act_later, Later(hand = hand, after_s = 3.0, cut = if silent {
+        let own player = #alloc thread::spawn(act_later, Later(hand = hand, when = When.After(3.0), cut = if silent {
             some(&lost.cut)
         } else {
             none
@@ -503,21 +595,45 @@ struct Case {
     #alloc ends_a_battle(drawn = false, silent = false, hand = Hand.Closes, due = "closed, told nothing")
 }
 
-// How many threads the process has, as Linux lists them.
-fn thread_count(keep: *mut mem::Allocator) -> int {
-    let tasks = os::read_dir(mut keep, "/proc/self/task") orelse err { panic("the threads cannot be listed: ${err}") }
-    return tasks.len()
+// The name a test's own thread goes by from where it counts what it starts: a thread takes its name from the one that
+// starts it, so the threads of the hosts, the relays and the libraries, begun before, go by others.
+let COUNTED = "counted"
+
+// Gives this thread that name.
+fn count_threads_started() {
+    os::write_file("/proc/thread-self/comm", COUNTED.as_bytes()) orelse err {
+        panic("the thread cannot be named: ${err}")
+    }
 }
 
-// Holds the threads of the process to `due`, which one that is stopped leaves the list of a moment later.
-fn assert_threads(keep: *mut mem::Allocator, due: int, what: Str) {
-    let mut now = thread_count(mut keep)
+// How many threads that this one has started since, itself or through them, are still there, as Linux lists them.
+fn threads_started(keep: *mut mem::Allocator) -> int {
+    let tasks = os::read_dir(mut keep, "/proc/self/task") orelse err { panic("the threads cannot be listed: ${err}") }
+    let mut named = -1   // this one itself
+    for task in tasks {
+        // one that has ended since it was listed has no name left to read
+        let own file = os::File.open(fmt(mut keep, "/proc/self/task/${task.name}/comm").as_str()) orelse _ {
+            continue
+        }
+        let mut text = [32]u8(fill = 0)
+        let read = os::read(&mut file, mut text.slice(0, text.len())) orelse 0
+        let _ = os::close(own file)
+        if Str.from_bytes(text.slice(0, read)).trim_space_right() == COUNTED {
+            set named += 1
+        }
+    }
+    return named
+}
+
+// Holds the threads started since to `due`, which one that is stopped leaves the list of a moment later.
+fn assert_started(keep: *mut mem::Allocator, due: int, what: Str) {
+    let mut now = threads_started(mut keep)
     for _ in 0..200 {
         if now == due then break
         os::sleep(0.01)
-        set now = thread_count(mut keep)
+        set now = threads_started(mut keep)
     }
-    assert(now == due, "${now} threads after ${what}, not ${due}")
+    assert(now == due, "${now} threads of the test's own after ${what}, not ${due}")
 }
 
 // A wait that fails is left by the same way as one that ends, so what it holds is let go of: here the threads that place
@@ -549,14 +665,14 @@ fn assert_threads(keep: *mut mem::Allocator, due: int, what: Str) {
         let field   = field::Field(tuning = fixture.tuning, silence_s = 60.0)
         // a wait that is drawn and ends, so that whatever the drawing starts for itself is there
         let done = thread::AtomicBool(false)
-        let own hand          = #alloc thread::spawn(act_later, Later(hand = Hand.Closes, after_s = 0.5, cut = none, stop = &done))
+        let own hand          = #alloc thread::spawn(act_later, Later(hand = Hand.Closes, when = When.After(0.5), cut = none, stop = &done))
         let mut window        = Window(on_stage = on_stage, watched = some(field), words = &mut feed_arena)
         let mut unheard: ?int = none
         let _ = #alloc await_port(mut window, none, &mut unheard) orelse err { panic("${err}") }
         done.store(true)
         let _ = thread::join(own hand)
         let _ = sdl3::poll(mut on_stage.view)
-        let before = thread_count(&mut alloc)
+        count_threads_started()
 
         let mut driving = unplayed(&fixture)
         let own keys    = player_key::Keys.open(file)
@@ -567,7 +683,7 @@ fn assert_threads(keep: *mut mem::Allocator, due: int, what: Str) {
             assert(err as player_key::BadKeyFile, "the join fails of something else: ${err}")
         }
         player_key::close(own keys)
-        assert_threads(&mut alloc, before, "a wait for a place that failed")
+        assert_started(&mut alloc, 0, "a wait for a place that failed")
 
         let through = udp::Peer(address = udp::LOOPBACK, port = front.port)
         if let _ = #alloc watch(mut on_stage, through, none, &options, &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, &mut driving, &fixture.marked, &mut feed_arena, shapes, painted, none, some(field), field::Wanted.OwnHost) {
@@ -575,7 +691,7 @@ fn assert_threads(keep: *mut mem::Allocator, due: int, what: Str) {
         } else err {
             assert(err as failure::HostSilent, "the wait for the battle fails of something else: ${err}")
         }
-        assert_threads(&mut alloc, before, "a wait for the battle that failed")
+        assert_started(&mut alloc, 0, "a wait for the battle that failed")
     })
 
     stop.store(true)
@@ -660,7 +776,7 @@ fn invited(port: int) -> invite::Invite {
 // Plays one round, which the player ends by `hand` after `after_s`.
 #alloc fn round_of(rounds: *mut Rounds, asked: ?invite::Invite, hand: Hand, after_s: f64) -> Ran {
     let stop = thread::AtomicBool(false)
-    let own later = #alloc thread::spawn(act_later, Later(hand = hand, after_s = after_s, cut = none, stop = &stop))
+    let own later = #alloc thread::spawn(act_later, Later(hand = hand, when = When.After(after_s), cut = none, stop = &stop))
     let ran = #alloc mut rounds.play(asked) orelse err { panic("a round: ${err}") }
     stop.store(true)
     let _ = thread::join(own later)
@@ -914,18 +1030,21 @@ struct Holds {
         let mut desk    = seek::open_desk(&mut alloc, unanswered)
         let mut rounds  = rounds_of(mut on_stage, &options, &fixture, &mut driving, &mut feed_arena, shapes, painted, mut desk)
         let unsought = invite::Invite(host = udp::Written(host = "a-host", address = none, port = port), code = none)
+        // the thread that looks names up is started in the third round, and stays
+        count_threads_started()
         for round in 0..3 {
             #alloc turn_of(&mut rounds, round, invited(port), unsought)
         }
         let used    = mem::usage(kept).used
-        let threads = thread_count(&mut alloc)
-        let files   = open_files(&mut alloc)
+        let threads = threads_started(&mut alloc)
+        assert(threads == 1, "${threads} threads of the test's own after three rounds, not the one that looks names up")
+        let files = open_files(&mut alloc)
         for round in 3..20 {
             #alloc turn_of(&mut rounds, round, invited(port), unsought)
         }
         let now = mem::usage(kept).used
         assert(now == used, "the run keeps ${now} bytes after twenty rounds, not ${used} as after three")
-        assert_threads(&mut alloc, threads, "twenty rounds")
+        assert_started(&mut alloc, threads, "twenty rounds")
         let open = open_files(&mut alloc)
         assert(open == files, "${open} files are open after twenty rounds, not ${files}")
     })
