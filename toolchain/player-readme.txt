@@ -99,7 +99,7 @@ which its settings show, or a name that leads to it:
     ./horse-and-sword-server --hosting coop --address YOUR-ADDRESS --internet PUBLIC-ADDRESS --join-command "./horse-and-sword --join" --save battle.save
 
 The server then prints two lines that end in the battle's code, the first for friends outside and the second for this
-network, or a single line if YOUR-ADDRESS is the public address. Send what it prints to your friends and to nobody else:
+network, or a single line if both addresses are the same. Send what it prints to your friends and to nobody else:
 whoever has such a line can join.
 
 The server saves the battle in battle.save, in this folder, now and then and when it ends. To go on from there, run the
