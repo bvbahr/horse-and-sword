@@ -1,0 +1,43 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR; agent1's lead
+created: 2027-01-01
+success_criteria:
+  - It is known, and written down, whether selected text holds up a host in battle and as it ends, and it is mended if it does
+  - A host whose network goes and comes back goes on with its players, or says why not
+  - mise run check passes on the merged code, GitHub's Windows run is green, and an independent review leaves nothing at medium or above
+---
+
+# task/a-host-on-windows-goes-on
+
+## Purpose
+A battle hosted on Windows does not stop for its players because the host selected a line in the console, or because their Wi-Fi was gone for a moment.
+
+Both have only been read about. Selecting text in a Windows console stops a program at its next line of output. What Windows tells a bound UDP socket when the address it is bound to goes is not known. Hosting from inside the game (U-3BKRM5JP4FZYRD4R) brings more hosts on Windows, and the first evenings over the internet will have some.
+
+## Scope
+In: the server and a client that hosts, on Windows, with text selected in its console, in battle and as it ends; the same client's window while that text is selected; a host whose address goes and comes back, bound to that address and to all; what is mended for either.
+Out: macOS; a new address after the network is back (a friend joins again by a new line); the start screen's own pages; a router or provider that drops a connection.
+
+## Context & constraints
+- From U-VK7TW5CX2L56CF6Y (merge `9bfd1a1`), where both were named and not tried.
+- Windows can be tried on GitHub's runner only, by `workflow_dispatch`; the lead pushes and starts the runs. The runner has a console and can press keys in it (gpc21:/opt/coding/share/horse-and-sword/window/trial-tools/), and can give itself an address and take it away.
+- The line to send to friends is printed in the console, and the player copies it from there: selecting must go on working.
+- `core/net/c/udp.c` and `core/net/udp.pmr` take a failure they do not know for the address's own, and give a socket up after five seconds of nothing but unknown failures.
+- U-3BKRM5JP4FZYRD4R is being built next to this and changes `core/net/serve.pmr`, `client/main.pmr` and `client/stage.pmr`: touch little there.
+- Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
+
+## Next
+Try both on GitHub's Windows runner as the game is, on the branch `a-host-on-windows-goes-on`, and then settle what is mended.
+
+## Evidence
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
