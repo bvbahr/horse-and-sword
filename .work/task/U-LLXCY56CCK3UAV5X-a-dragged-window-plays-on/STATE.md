@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -36,13 +36,15 @@ While somebody drags the window by its title bar or edge on Windows, Windows hol
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-DESIGN.md is settled and its probe has passed on GitHub's Windows runner. The code is written and reviewed (gpc21:/opt/coding/share/horse-and-sword/window/reviews/held-window-code-r1.md). The trial with the packed game (its step 2) is being written on the throwaway branch `a-held-window-trial`; the lead starts it on the runner, and lands the branch once it holds.
+All criteria hold; it lands and closes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - The way itself, by the probe on Windows Server 2025 (gpc21:/opt/coding/share/horse-and-sword/window/held-window-probe/, runs 53055979831 and 53058294541): with SDL's own pump no hold of ten seconds had more than three turns; on the fiber each had 640 to 653, the longest 84 ms, and the picture on the screen never stood for over 144 ms.
 - Linux: `client/pump_unix.pmr` calls SDL's own pump as before, and no C file is built there; `mise run check`, `net:hash`, `save:resume` and `smoke` passed on `3404bf03`, and `check` again on `b55699a6` with main merged in.
 - Windows: run 53059859763 on `3404bf03` built the client with the fiber, drew its pictures and played the packed game, without a hold.
+- The packed game held there for ten seconds each by its title bar, its right edge and its open menu, before and after, run 53063329135 on `5c8ae075` of a thrown-away branch (gpc21:/opt/coding/share/horse-and-sword/window/held-window-trial/, its bounds written before it ran). As main pumps, the host heard nothing for 10.4 to 10.6 s in each, and gave the man to the AI. On the fiber the longest silence was 297 ms, where a frame took 276 ms, and no seat was lost. The man, who walked with W down at the press, stood still; the march being drawn was given up; no guard, blow, order or turn of the camera came of a hold. The same held with the title bar pressed while the game had the mouse caught and another window lay in front.
+- GPT 6.3 astra's last look (gpc21:/opt/coding/share/horse-and-sword/window/reviews/held-window-last.md): the mends are right, the trial shows what it claims, and nothing is left at medium or above. One of its three low findings is in the backlog; two are of the trial's own script.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,6 +53,6 @@ DESIGN.md is settled and its probe has passed on GitHub's Windows runner. The co
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the window's messages are pumped on a fiber, so that the game goes on while Windows holds the window
-- [ ] learning: a key let go in an open window menu never reaches SDL, and a variable of the environment wins over `SDL_SetHint` but not over one with override priority
-- [ ] backlog: the right button held on the title bar, or a title bar's button, still stops the game; a sent message arrives there (drop it unless somebody meets it)
+- [x] decision: the window's messages are pumped on a fiber, so that the game goes on while Windows holds the window (D-JPO7TNRHINOLNYEI)
+- [x] learning: a key let go in an open window menu never reaches SDL, and a variable of the environment wins over `SDL_SetHint` but not over one with override priority (L-MFSPXQFZR72SSH7B)
+- [x] backlog: the right button held on the title bar, or a title bar's button, still stops the game; dropped, as nobody holds either for 3 s in a battle, and the decision says so
