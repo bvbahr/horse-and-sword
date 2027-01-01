@@ -1,0 +1,200 @@
+# Starts the packed game and server as a player's double click does, and as a script does, and fails unless a double
+# click on the game leaves no console window, a start that fails is told in a box that has the keyboard, and a server
+# that fails keeps its window for a double click alone, until Enter or until the window is closed. Only Windows has such
+# windows.
+#
+# By hand, on a Windows machine, from the repository's root, and with hands off it, as it presses keys:
+#
+#     pwsh -ExecutionPolicy Bypass -File .github/scripts/check-double-click.ps1 -Folder <unpacked zip> -Plain <client.exe>
+param(
+    # where a player has unpacked the zip to
+    [Parameter(Mandatory)] [string] $Folder,
+    # the client without the manifest that packing puts in: the packed one as an older Windows takes it, which passes the
+    # manifest over and gives the game a console
+    [Parameter(Mandatory)] [string] $Plain,
+    # where a picture of the desktop after each double click goes
+    [string] $Pictures = (Join-Path ([IO.Path]::GetTempPath()) "double-click-pictures")
+)
+$ErrorActionPreference = "Stop"
+
+# What a server that waits may take to be gone once its window is closed: half of what Windows gives it before it ends it
+# (CTRL_CLOSE_EVENT's time-out, 5 s), which a server that waited on would take.
+$allowedMs = 2500
+# The longest any one thing is waited for.
+$deadlineS = 120
+# How long a window is given to be gone, or to come, after what should bring that about.
+$settleS = 3
+$enter = 0x1C
+$enterAsked = "Press Enter to close this window\.\s*$"
+
+$run = Join-Path ([IO.Path]::GetTempPath()) "double-click"
+if (Test-Path $run) { Remove-Item $run -Recurse }
+# a folder with the programs and no content, which is why a start from it fails
+$bare = Join-Path $run "no content"
+[void] (New-Item $run, $bare, $Pictures -ItemType Directory -Force)
+$desk = Join-Path $run "console-desk.dll"
+Add-Type -Path (Join-Path $PSScriptRoot "console-desk.cs") -OutputAssembly $desk -OutputType Library
+Add-Type -Path $desk
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+
+$game = Join-Path $Folder "horse-and-sword.exe"
+$older = Join-Path $Folder "horse-and-sword-without-manifest.exe"
+Copy-Item $Plain $older
+foreach ($ours in "horse-and-sword.exe", "horse-and-sword-server.exe", "SDL3.dll") { Copy-Item (Join-Path $Folder $ours) $bare }
+
+$script:started = @()
+
+# Waits until $is gives something true, which it gives, and fails saying $else if it does not in time.
+function Wait-Until([scriptblock] $is, [string] $else) {
+    $waited = [Diagnostics.Stopwatch]::StartNew()
+    while ($waited.Elapsed.TotalSeconds -lt $deadlineS) {
+        $got = & $is
+        if ($got) { return $got }
+        Start-Sleep -Milliseconds 100
+    }
+    throw $else
+}
+
+function Keep-Process($process) {
+    # without the handle taken now, the exit code is lost once the process is gone
+    [void] $process.Handle
+    $script:started += $process
+    $process
+}
+
+# What a double click is: Enter on the program, selected in the window of Explorer that shows its folder.
+function Start-FromExplorer([string] $program) {
+    $shell = New-Object -ComObject Shell.Application
+    $shell.MinimizeAll()
+    $from = Split-Path $program
+    Start-Process explorer.exe -ArgumentList "`"$from`""
+    $view = Wait-Until { @($shell.Windows()) | Where-Object { try { $_.Document.Folder.Self.Path -eq $from } catch { $false } } | Select-Object -First 1 } "Explorer showed no window of $from"
+    Start-Sleep -Seconds 1
+    # selected, alone, in view and with the focus
+    $view.Document.SelectItem($view.Document.Folder.ParseName((Split-Path $program -Leaf)), 29)
+    [Desk]::Front([IntPtr] [long] $view.HWND)
+    Start-Sleep -Seconds 1
+    [Desk]::Key($enter)
+    $name = [IO.Path]::GetFileNameWithoutExtension($program)
+    # by its path too, or a game somebody plays on the same computer would be taken for it, and ended with the check
+    $process = Wait-Until { Get-Process $name -ErrorAction SilentlyContinue | Where-Object Path -eq $program | Select-Object -First 1 } "Enter on $name in Explorer started nothing"
+    $process = Keep-Process $process
+    # it stays above the other windows otherwise, over the game's own
+    $view.Quit()
+    $process
+}
+
+function Save-Picture([string] $name) {
+    $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+    $picture = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    $on = [Drawing.Graphics]::FromImage($picture)
+    $on.CopyFromScreen($screen.X, $screen.Y, 0, 0, $picture.Size)
+    $on.Dispose()
+    $picture.Save((Join-Path $Pictures "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
+    $picture.Dispose()
+}
+
+# A double click on a program that is to show a window of its own, with the keyboard, and to leave no console's. Gives the
+# process once it has.
+function Start-Shown([string] $program, [string] $picture) {
+    $before = [Desk]::Consoles()
+    $process = Start-FromExplorer $program
+    # a console it lets go of takes a moment to close, and may have had the keyboard as the program's own window
+    Start-Sleep -Seconds $settleS
+    [void] (Wait-Until { $process.HasExited -or [Desk]::Keyboard() -eq $process.Id } "no window of $program came to have the keyboard")
+    Start-Sleep -Seconds $settleS
+    Save-Picture $picture
+    if ($process.HasExited) { throw "$program ended with $($process.ExitCode)" }
+    if ([Desk]::Keyboard() -ne $process.Id) { throw "the window of $program did not keep the keyboard" }
+    if (@([Desk]::Consoles() | Where-Object { $_ -notin $before }).Count) { throw "$program left a console window on the screen" }
+    $process
+}
+
+function Wait-Exit($process, [int] $expected, [string] $who, [int] $withinMs = $deadlineS * 1000) {
+    if (-not $process.WaitForExit($withinMs)) { throw "$who went on" }
+    if ($process.ExitCode -ne $expected) { throw "$who ended with $($process.ExitCode), not $expected" }
+}
+
+# Runs a script of ours in a pwsh of its own, which may give up its console for another's, and gives what it said.
+function Invoke-Apart([string] $script, [string[]] $arguments) {
+    $said = Join-Path $run "said.txt"
+    $path = Join-Path $PSScriptRoot $script
+    $process = Start-Process (Get-Process -Id $PID).Path -ArgumentList (@("-NoProfile", "-File", "`"$path`"") + $arguments) -PassThru -NoNewWindow -RedirectStandardOutput $said -RedirectStandardError "$said.err"
+    [void] $process.Handle
+    if (-not $process.WaitForExit($deadlineS * 1000)) { $process.Kill(); throw "$script did not end" }
+    $told = @(Get-Content $said, "$said.err")
+    if ($process.ExitCode -ne 0) { throw "$script failed with $($process.ExitCode):`n$($told -join "`n")" }
+    $told
+}
+
+function Read-Console([int] $id, [string] $what) {
+    Invoke-Apart "ask-console.ps1" @("-Id", "$id", "-What", $what, "-Desk", "`"$desk`"")
+}
+
+# A double click on the server that has no content, which is to fail and to keep its window, asking for Enter last.
+function Start-Held([string] $picture) {
+    $server = Start-FromExplorer (Join-Path $bare "horse-and-sword-server.exe")
+    Start-Sleep -Seconds $settleS
+    Save-Picture $picture
+    if ($server.HasExited) { throw "the server that failed after a double click did not keep its window" }
+    $screen = (Read-Console $server.Id "Screen") -join "`n"
+    if ($screen -notmatch $enterAsked) { throw "the server's window does not ask for Enter last:`n$screen" }
+    $server
+}
+
+# The programs Explorer starts have its environment, and this runner's graphics driver is chosen by a variable.
+$driver = [Environment]::GetEnvironmentVariable("GALLIUM_DRIVER", "User")
+if ($env:GALLIUM_DRIVER) { [Environment]::SetEnvironmentVariable("GALLIUM_DRIVER", $env:GALLIUM_DRIVER, "User") }
+try {
+    if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) {
+        Start-Process explorer.exe
+        Start-Sleep -Seconds 10
+    }
+
+    # the packed game, and then the game as a Windows that passes its manifest over starts it
+    foreach ($program in $game, $older) {
+        $name = [IO.Path]::GetFileNameWithoutExtension($program)
+        $playing = Start-Shown $program "game-$name"
+        [Desk]::Close([IntPtr] [Desk]::Drawing($playing.Id))
+        Wait-Exit $playing 0 "$name, its window closed,"
+        Write-Host "${name}: a double click left no console window, and its own had the keyboard"
+    }
+
+    $failing = Start-Shown (Join-Path $bare "horse-and-sword.exe") "failed-start"
+    # closes the box only if the box has the keyboard
+    [Desk]::Key($enter)
+    Wait-Exit $failing 1 "the game that could not start, Enter pressed,"
+    Write-Host "a start that fails: a box with the keyboard, and no console window"
+
+    # a console of its own, which is let go of, and the streams in files, which stay
+    $said = Join-Path $run "redirected.err"
+    $redirected = Keep-Process (Start-Process $older -ArgumentList "--frames", "30" -WorkingDirectory $Folder -PassThru -RedirectStandardError $said -RedirectStandardOutput "$said.out")
+    Wait-Exit $redirected 0 "the game a script started"
+    if ((Get-Content $said -Raw) -notmatch "first snapshot") { throw "what the game said did not reach the script's file:`n$(Get-Content $said -Raw)" }
+    Write-Host "the game a script started with its streams redirected: the script read what it said"
+
+    $server = Start-Held "server-failed"
+    [Desk]::Front([IntPtr] [long] (Read-Console $server.Id "Window" | Select-Object -Last 1))
+    [Desk]::Key($enter)
+    Wait-Exit $server 1 "the server that failed, Enter pressed,"
+    Write-Host "a server started by a double click that failed: its window stayed until Enter"
+
+    $server = Start-Held "server-failed-then-closed"
+    $said = Invoke-Apart "ask-to-end.ps1" @("-Id", "$($server.Id)", "-Way", "Close")
+    $asked = [DateTime]::Parse([regex]::Match(($said -join "`n"), '\d{4}-\d\d-\d\dT[0-9:.]+Z').Value, $null, "RoundtripKind")
+    if (-not $server.WaitForExit($deadlineS * 1000)) { throw "the server went on waiting when its window was closed" }
+    $tookMs = [int] ($server.ExitTime.ToUniversalTime() - $asked).TotalMilliseconds
+    if ($tookMs -ge $allowedMs) { throw "the server went on waiting for $tookMs ms when its window was closed" }
+    Write-Host "the same server, its window closed: gone after $tookMs ms"
+
+    # a console of its own and nothing redirected, and still no wait, as the desktop did not start it
+    $scripted = Keep-Process (Start-Process (Join-Path $bare "horse-and-sword-server.exe") -WorkingDirectory $bare -PassThru)
+    Wait-Exit $scripted 1 "the server a script started, which failed,"
+    Write-Host "a server a script started that failed: it waited for nobody"
+} finally {
+    foreach ($process in $script:started) {
+        if (-not $process.HasExited) { $process.Kill() }
+    }
+    if ($env:GALLIUM_DRIVER) { [Environment]::SetEnvironmentVariable("GALLIUM_DRIVER", $driver, "User") }
+    Remove-Item $older -ErrorAction SilentlyContinue
+}

@@ -1,5 +1,5 @@
-// What check-held-console.ps1 asks of Windows itself: the mouse, the keyboard and windows, and, for a process that has
-// given up its own console to reach another's, that console (ask-console.ps1).
+// What check-held-console.ps1 and check-double-click.ps1 ask of Windows itself: the mouse, the keyboard and windows,
+// and, for a process that has given up its own console to reach another's, that console (ask-console.ps1).
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -159,6 +159,30 @@ public static class Desk
             if (new string(kind, 0, GetClassNameW(window, kind, kind.Length)) != "ConsoleWindowClass") return window.ToInt64();
         }
         return 0;
+    }
+
+    // The windows that consoles are seen in: the classic console's own and Windows Terminal's.
+    public static long[] Consoles()
+    {
+        var seen = new List<long>();
+        IntPtr window = IntPtr.Zero;
+        var kind = new char[64];
+        while ((window = FindWindowExW(IntPtr.Zero, window, IntPtr.Zero, IntPtr.Zero)) != IntPtr.Zero)
+        {
+            if (!IsWindowVisible(window)) continue;
+            string of = new string(kind, 0, GetClassNameW(window, kind, kind.Length));
+            if (of == "ConsoleWindowClass" || of == "CASCADIA_HOSTING_WINDOW_CLASS") seen.Add(window.ToInt64());
+        }
+        return seen.ToArray();
+    }
+
+    // The process whose window has the keyboard, which Windows counts a classic console's as the program's; 0 of none.
+    public static int Keyboard()
+    {
+        uint of = 0;
+        IntPtr window = GetForegroundWindow();
+        if (window != IntPtr.Zero) GetWindowThreadProcessId(window, out of);
+        return (int)of;
     }
 
     // What a click on the window's close button sends it.
