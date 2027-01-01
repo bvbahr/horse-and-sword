@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -27,8 +27,20 @@ Out: a card that has no memory for the first targets, at the start, where the ga
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The coder builds it.
+Land it once check and Windows run 53111060098 have passed, and close.
 
 ## Evidence
+- **The battle goes on (d574773e):** a played client on the software renderer, its memory capped 256 MiB above its use, its window taken from 640x360 to 3840x2160: the scene stays 640x360, whole and coarse, and the log says so once. The build before ends there with `TargetFailed` (the shelf's `window/full-card-trial/`).
+- **Its own size again:** back at 640x360, and at 3840x2160 with the cap lifted, the log has no new line; the render test asserts both sizes.
+- **Vsync (1c88a290):** a refusal is in the log with SDL's reason, in the test and on Xvfb.
+- **Without the change** each test fails; 48 of 48 pictures of runs nobody plays are the same to the byte.
+- **Review** by GPT 6.3 astra (the shelf's `window/reviews/full-card-r1.md`): nothing above low, 6 low. A false comment is mended, three are noted in B-N2QQWUT4TCM2RR7Z. Left: the three quarters' exact ratio has no test, and the names of deleted targets are deleted twice where nothing can be made, which GL ignores.
+- **Checks on 252008a5:** `mise run check`, `check:traps`, `smoke`, `net:hash` and `save:resume` passed.
+- **On the merged code:** `mise run check` passed on 638bb4d7; `check:traps` and Windows run 53111060098 on 5d1e39c6, which differs by a comment.
+
+Not tried: a real card out of memory, Windows by hand, the steps of three quarters under a real shortage, a card on which nothing can be made.
 
 ## Harvest
+- [x] decision: why a settled window's scene may stay smaller (into D-5MU2ALP7WVSC6ZMJ)
+- [x] backlog: the low findings (into B-N2QQWUT4TCM2RR7Z)
+- [x] learning: how to have a card run out of memory for real (L-QLHQD3TCTD2WJXXT)

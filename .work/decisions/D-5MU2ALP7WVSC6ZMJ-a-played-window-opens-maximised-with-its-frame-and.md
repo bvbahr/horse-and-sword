@@ -25,3 +25,4 @@ A played run given no size opens an ordinary window with its frame, maximised, a
 ## Consequences
 - The binding opens no window with flags, so the played window borrows a hidden one's context until it does.
 - Whatever draws by the frame's size must read it each frame, and whatever samples the scene by its targets' own.
+- The targets can stay smaller than a window that has settled: a card with no room for them at its size gets fewer pixels, since a coarse picture costs a player less than the battle does.
