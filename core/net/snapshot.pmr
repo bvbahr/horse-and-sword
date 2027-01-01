@@ -137,12 +137,14 @@ fn carried(place: int, vel: int, ticks: int, wire: *content::Wire, tick_hz: int)
 
 // What the host keeps of each client.
 struct Book {
-    acked:       Array[int],   // per block, the newest tick of it the client has confirmed, 0 for none
-    sent_at:     Array[int],   // per block, the tick it was last sent, 0 for never
-    deferred_at: Array[int],   // per block, the oldest tick at which a refused or burst-capped datagram left it unsent, 0 for none
-    snapshots:   int,          // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
-    confirmed:   int,          // the newest tick it has confirmed anything of, 0 for none
-    reached:     int,          // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
+    acked:       Array[int],    // per block, the newest tick of it the client has confirmed, 0 for none
+    sent_at:     Array[int],    // per block, the tick it was last sent, 0 for never
+    deferred_at: Array[int],    // per block, the oldest tick at which a refused or burst-capped datagram left it unsent, 0 for none
+    snapshots:   int,           // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
+    confirmed:   int,           // the newest tick it has confirmed anything of, 0 for none
+    reached:     int,           // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
+    unheard:     Array[bool],   // per block, whether it has gone whole and nothing of it has been confirmed since
+    in_vain:     int,           // how many blocks went whole again while unheard, less HEARD_WORTH for each unheard one confirmed
 }
 
 pub struct Host {
@@ -182,6 +184,8 @@ pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content
             snapshots   = 0,
             confirmed   = 0,
             reached     = 0,
+            unheard     = Array[bool].with_len(mut allocator, history.blocks),
+            in_vain     = 0,
         ))
     }
     return Host(
@@ -347,6 +351,11 @@ pub fn acknowledge(host: *mut Host, player: int, acks: []uplink::Ack) {
             continue
         }
         for block in ack.first_block..min(ack.first_block + ack.blocks, book.acked.len()) {
+            // a confirmation said again is no news
+            if book.unheard[block] and ack.tick > book.acked[block] {
+                set book.unheard[block] = false
+                set book.in_vain        = max(0, book.in_vain - HEARD_WORTH)
+            }
             set book.acked[block] = max(book.acked[block], ack.tick)
         }
         if ack.tick > book.confirmed {
@@ -369,16 +378,28 @@ pub fn forget(host: *mut Host, player: int) {
         set book.acked[block]       = 0
         set book.sent_at[block]     = 0
         set book.deferred_at[block] = 0
+        set book.unheard[block]     = false
     }
     set book.confirmed = 0
     set book.reached   = host.tick
+    set book.in_vain   = 0
 }
 
 // Records that the blocks carried by a datagram were handed to the transport at `tick`, so they wait for their next
 // turn or until a later tick is confirmed without them.
 pub fn note_sent(host: *mut Host, player: int, tick: int, blocks: []int) {
+    // what goes to one out of reach only tries for them, and says nothing of what their line carries
+    let counts = host.in_reach(player)
+    // no more than a round past the bound, so that one round heard again outweighs it all
+    let most = (IN_VAIN_ROUNDS + 1) * host.history.blocks
     let mut book = &mut host.books[player]
     for block in blocks {
+        if counts and baseline(host, book, tick, block) == 0 {
+            if book.unheard[block] {
+                set book.in_vain = min(book.in_vain + 1, most)
+            }
+            set book.unheard[block] = true
+        }
         set book.sent_at[block]     = max(book.sent_at[block], tick)
         set book.deferred_at[block] = 0
     }
@@ -440,6 +461,17 @@ fn silence_probe_ticks(host: *Host) -> int {
 // one of them may not take half of it.
 let TRY_SHARE = 16
 
+// A player whose line loses every large datagram still confirms what comes in small ones, and each such confirmation
+// calls the rest lost and lets it all go again, round trip after round trip. A line that merely loses some brings most
+// of what goes again, so the two are told apart by what goes again in vain, counted over all blocks, since a few tries of
+// one block say too little. Once that comes to the battle IN_VAIN_ROUNDS times over, what is still unheard waits
+// HELD_MS from one try to the next: short enough that a line which carries it again has the battle within about two
+// seconds. Each block that does arrive makes up for HEARD_WORTH sent in vain, so that only a line which brings less than
+// a quarter of what goes again is held back.
+let IN_VAIN_ROUNDS = 3
+let HEARD_WORTH    = 4
+let HELD_MS        = 1500
+
 // Whether `block` holds any living agent within `near_radius_m` of `avatar`.
 fn has_living_near(host: *Host, w: *world::World, avatar: int, block: int) -> bool {
     let reach = host.cfg.near_radius_m * host.cfg.near_radius_m
@@ -476,18 +508,25 @@ fn due_blocks(host: *Host, allocator: *mut mem::Allocator, w: *world::World, pla
     return due
 }
 
+// Whether a block that went whole and has not been confirmed since waits before it goes again (IN_VAIN_ROUNDS).
+fn is_held_back(host: *Host, book: *Book, tick: int, block: int) -> bool {
+    let spent = book.in_vain >= IN_VAIN_ROUNDS * host.history.blocks
+    return spent and book.unheard[block] and (tick - book.sent_at[block] < HELD_MS * host.tick_hz / 1000)
+}
+
 // Whether a client in reach is sent `block` at this snapshot: always when it was deferred from an earlier snapshot,
 // always when it is near the player's avatar, and now and then when not, or at once when it has waited longer than
 // that, as after a time out of reach. A block it holds no baseline of goes whole, and is on its way until something
-// later is confirmed without it: to send it again before that would send the whole battle several times over. The
-// avatar's own goes each time, for the player's own state goes with it.
+// later is confirmed without it: to send it again before that would send the whole battle several times over. One whom
+// it keeps failing to reach is sent it less often than that (IN_VAIN_ROUNDS). The avatar's own goes each time, for the
+// player's own state goes with it.
 fn is_due_block(host: *Host, book: *Book, w: *world::World, avatar: int, block: int) -> bool {
     if book.deferred_at[block] > 0 {
         return true
     }
     if baseline(host, book, w.tick, block) == 0 {
         let avatars = avatar / host.history.block_agents
-        return block == avatars or book.sent_at[block] < book.confirmed
+        return block == avatars or (book.sent_at[block] < book.confirmed and not is_held_back(host, book, w.tick, block))
     }
     let its_turn = (book.snapshots + block) % host.cfg.far_every == 0
     if its_turn or (w.tick - book.sent_at[block] > far_ticks(host)) {
