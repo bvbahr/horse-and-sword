@@ -343,6 +343,8 @@ static int64_t choices_lock_shared_handle(int64_t handle, int64_t can_tighten, i
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../core/save/c/unix_lock_file.h"
+
 #define PATH_MOST 4096
 
 static int copy_path(const uint8_t *path, int64_t length, char *out, int64_t *err_out) {
@@ -368,7 +370,7 @@ static int validate_unix_sidecar(int fd, struct stat *st_out, int64_t *err_out) 
 		*err_out = (int64_t)(S_ISDIR(st_out->st_mode) ? EISDIR : EINVAL);
 		return 0;
 	}
-	if (st_out->st_uid != geteuid()) {
+	if (pmr_unix_is_anothers(st_out->st_uid)) {
 		*err_out = (int64_t)EACCES;
 		return 0;
 	}
@@ -414,6 +416,10 @@ static int64_t choices_open_shared_handle(const uint8_t *path, int64_t length, i
 	int opened = open_existing_shared_unix(buf, &fd, err_out);
 	if (opened < 0) return -1;
 	if (opened == 0) {
+		if (pmr_unix_would_be_anothers(buf)) {
+			*err_out = (int64_t)EACCES;
+			return -1;
+		}
 		int cfd;
 		do {
 			cfd = open(buf, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NONBLOCK, (mode_t)0600);
@@ -479,7 +485,8 @@ static int64_t choices_lock_shared_handle(int64_t handle, int64_t can_tighten, i
 // Opens `path` (creating private if absent, refusing symlinks/reparse points, non-regular files such as FIFOs,
 // foreign-owned files, and multiply hard-linked files), acquires a blocking exclusive lock, re-validates after lock
 // against link/ownership races, and tightens any pre-existing permissive or umask-masked sidecar in place without
-// replacing the locked inode/handle.
+// replacing the locked inode/handle. Where there is no sidecar and a new file would be another's (Unix), none is made,
+// and the call fails as on one that is.
 // Returns 0 when locked (`*handle_out` set), -1 on open/validation failure, -2 on lock failure, or -3 on tightening
 // failure (`*err_out` set).
 int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *err_out) {
@@ -539,6 +546,10 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 #else
 	char buf[PATH_MOST];
 	if (!copy_path(path, length, buf, err_out)) return -1;
+	if (pmr_unix_would_be_anothers(buf)) {
+		*err_out = (int64_t)EACCES;
+		return -1;
+	}
 	int fd;
 	do {
 		fd = open(buf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, (mode_t)0600);
@@ -580,7 +591,8 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 // Opens `path` for a blocking shared lock (creating a private `0600` / protected-ACL sidecar when absent and writable,
 // refusing symlinks/reparse points, non-regular files such as FIFOs, foreign-owned files, and multiply hard-linked
 // files both before and after acquiring the lock, and safely tightening permissive existing sidecars in place when
-// writable without breaking read-only folders).
+// writable without breaking read-only folders). Where there is no sidecar and a new file would be another's (Unix), none
+// is made, and the call fails as on one that is.
 // Returns 0 when locked (`*handle_out` set), 1 when no sidecar exists and creation is denied by read-only/access
 // permissions (legacy read-only folder fallback), -1 on open/validation failure, -2 on lock failure, or -3 on
 // permission enforcement failure (`*err_out` set).
@@ -613,6 +625,13 @@ void pmr_choices_unlock_close(int64_t handle) {
 	unlock_and_close_win((HANDLE)(intptr_t)handle);
 #else
 	unlock_and_close_unix((int)handle);
+#endif
+}
+
+// Has every later look at a file's owner find another's (used by Unix tests; no-op on Windows).
+void pmr_choices_refuse_owners(void) {
+#ifndef _WIN32
+	pmr_unix_owners_refused = 1;
 #endif
 }
 
