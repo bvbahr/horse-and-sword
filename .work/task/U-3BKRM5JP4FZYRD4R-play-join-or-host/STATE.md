@@ -34,11 +34,12 @@ Out: what the code is and how a host is opened to the internet (U-OEMJQUXPKDAA5J
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). PLAN's steps 1 to 3 are built on this branch: the window by itself, what was pasted, and the host. What astra found in 2 and 3 is being mended, together with step 4; then 5 to 7, and a run on Windows as soon as the mends are in. The owner is asked about its look and words, and how the host finds the address outside, on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`start-screen`, `outside-address`). The steps do not wait for the answers: only the words and the way to the address hang on those.
+The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). PLAN's steps 1 to 4 are built on this branch: the window by itself, what was pasted, the host, and the ways out with their reasons and the name lookup. What astra found in 4 (`step-4-r1.md` there) is being mended, all but its finding 5, together with step 5; then 6 and 7. The owner is asked about its look and words, and how the host finds the address outside, on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`start-screen`, `outside-address`). The steps do not wait for the answers: only the words and the way to the address hang on those.
 
 ## Evidence
 - Step 1: `mise run check` passed on `2ff73eb8` (2026-12-31), with main `c75e3fad` merged in. GPT 6.3 astra found three medium and three low faults, all mended; its reviews lie beside the sheet, in `reviews/`.
-- Steps 2 and 3: `mise run check`, the smoke runs (11 of 11) and `net:hash` passed on `15a06e30`, with main `c5c0b511` merged in, the hash as before. GPT 6.3 astra then found a name in the C code that Windows does not build, three medium and three low faults.
+- Steps 2 and 3: `mise run check`, the smoke runs (11 of 11) and `net:hash` passed on `15a06e30`, with main `c5c0b511` merged in, the hash as before. GPT 6.3 astra then found a name in the C code that Windows does not build, three medium and three low faults, all mended on `b81e63bf` but for one line of a test.
+- Step 4: `mise run check`, the smoke runs (11 of 11) and `net:hash` passed on `d271d242`, the hash as before, and so did GitHub's Windows run 53060976680. GPT 6.3 astra then found one high, two medium and five low faults.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,6 +56,7 @@ The design and the plan are settled, after GPT 6.3 astra's review and its check 
 - [ ] learning: the options screen's foot has room for one more button, not two
 - [ ] learning: the client expands `stage::show_with` seven times, and an eighth fails `--deny-warnings`
 - [ ] learning: `far` and `near` are empty macros in the headers of Windows, so C that uses them as names builds on Linux alone
+- [ ] learning: a `return` from inside an inline block skips what the calls around it still have to do, such as stopping threads; where the program goes on, the error is kept and given after the call
 - [ ] learning: a probe of the key's file inside the host's callback passed with the fault and without it; only the planted fault showed that
 - [ ] backlog: ask a public service for the address outside, if the owner wants it
 - [ ] backlog: save a battle hosted from the screen
