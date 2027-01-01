@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -29,8 +29,16 @@ Out: how men walk while their company wheels (U-MOWI6OAVKYFXLPUU), new plans and
 From two items of the backlog, B-CHTVRGTUZGA4P4ZE and B-TDMX7YQ63HUDK2NF, both found by U-SY7MA7DRQS3ACERA (`git show 62eaa07d^:.work/task/U-SY7MA7DRQS3ACERA-commander-keeps-his-order/STATE.md`). Of the 14 stretches in which a company still turned to and fro in the 22 battles with a commander (2026-12-31), 7 were holding companies that the drill turned to one foe and the commander to another, each in turn; 4 were companies in reserve that changed their foe every few seconds; 3 followed a real change in the battle.
 
 ## Next
-A designer finds the cause of each stretch, builds the measure and writes the design; then a review of it, then a coder.
+Landed on main as d077b03f; close.
 
 ## Evidence
+- Criterion 1, all but a rest: returns to a foe that nothing in the battle explains fell from 101 to 1 in 253 battles with the code that landed (11 seeds of each of the 23 scenarios with a commander), and from 285 to 14 in 690 with the design's trial. Ten of those 14 are a reserve whose mission changes, which is another cause and is split off as B-7DDI554KGZHXLC3G.
+- Criterion 2: six tests, each seen to fail with the mend broken on purpose (DESIGN.md, Tests), and `test_a_brawling_company_turns_to_who_strikes_it`, which fails on the code before its mend.
+- Criterion 3, nearly: of 1,560 staged foes on the flank the company is sent at him later in 20 and sooner in 24, and meets him worse in 4 and better in 3. One is clearly worse and is B-5IXO2XQEN64FCSRL.
+- On the merge fbb9baa4: check, 700 traps, net:hash, save:resume and smoke (12 of 12) passed. The 690 battles and the staged foes were not played again after the last two small mends; 23 seeds and 378 standing companies were, and came out the same.
+- Reviews, tools and counts on the shelf, companies-keep-their-foe/.
 
 ## Harvest
+- [x] decision: taking up, letting go, changing and waiting for a foe -> D-JLP7I6PUXVG6TM73
+- [x] backlog: a reserve's changing missions, and the echelon of `army_center_breakthrough` -> B-7DDI554KGZHXLC3G
+- [x] backlog: 60 men struck from behind while another passes ahead -> B-5IXO2XQEN64FCSRL
