@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -39,6 +39,7 @@ Bounds, trials, reports and pictures: gpc21:/opt/coding/share/horse-and-sword/wi
 - `mise run check` passed on 2cdbd715, with main merged in; the two tests fail without the mend.
 - GPT 6.3 astra: three low, none above (window/reviews/view-behind-r1.md on the shelf). Mended: a window that came and went between two polls. Dropped: the guard starts anew between a wait and the battle, which needs the return in the very last frame of the wait; the click that brings the game forward also works a screen that lies open there, as in most programs.
 - Not tried: a desktop where the focus follows the mouse, a display with a real graphics card, a Wayland seat without a keyboard, on which the mouse would stay taken.
+- The product's Windows run passed on 2cdbd715: GitHub run 53105400013.
 
 ## Harvest
 - [x] learning: L-6MTYN4V6X7AUFLEC, only the keyboard's focus tells that another window is in front
