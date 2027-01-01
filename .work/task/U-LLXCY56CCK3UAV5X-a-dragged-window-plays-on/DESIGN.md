@@ -20,7 +20,7 @@ Not taken:
 - **Their man** does as under the open options: he stands, his guard comes down, a blow drawn back is dropped without a swing, a march being drawn is cancelled, the camera rests. Escape and F2 work as there too: it is the player who presses them.
 - **At the letting go** every key counts as up; one still held counts again once it repeats or is pressed. This is needed: a key let go in the open menu never reaches SDL (seen under wine), and the man would walk on for good. The turn a hold ends in still counts as held, as a press in the hold may be told only then; a mouse button still down after it counts for nothing until it is let go.
 - **The pointer** has to be free for a press on the frame (Left Alt, the options, another window in front). It is left alone while held and caught again afterwards; with Left Alt still down it may be caught for an instant and then put at the crosshair.
-- **A menu opened and closed within 10 to 16 ms**, between two timers, goes unseen; no person is that quick.
+- **A menu opened and closed within one turn** goes unseen, as Windows hands over a timer only once nothing else waits. A key let go in it then stays down until it is pressed again, as with any menu today; that takes a press, a letting go and a closing in one frame.
 
 ## Where it goes
 
@@ -44,12 +44,12 @@ Done. A small C program holds its own window by a mouse on a second thread, with
 
 ## Step 2: the trial with the packed game
 
-From `trial-tools/trial-branch.diff`, on main and on this branch. The packed server hosts coop and its log is kept; the packed client joins at `--width 640 --height 360`, as the runner draws on its processor. For the trial the host also logs each second the longest time between two of the player's commands, and the client between two snapshots, counted whole in the second it ends in; the client also tells each frame whether the window is held and the man's place, guard and drawn blow, and each swing and order that goes out. `trial-desk` learns to hold a key and a button.
+From `trial-tools/trial-branch.diff`, on main and on this branch. The packed server hosts coop and its log is kept; the packed client joins at `--width 640 --height 360`, as the runner draws on its processor. For the trial the host also logs each second the longest time between two of the player's commands, and the client between two snapshots, counted whole in the second it ends in; the client also tells each frame whether the window is held, the man's place, guard and drawn blow, whether a march is being drawn and where the camera looks, and each swing and order that goes out. `trial-desk` learns to hold a key and a button.
 
 Three holds of ten seconds, each with Left Alt down for the pointer, and each begun with something in hand that is let go after five:
 
 - the title bar 200 px from its left end, moved 60 px, with W down;
-- the right edge, moved 60 px, with a march being drawn;
+- the right edge, moved 60 px, with a march being drawn: a formation chosen first and the pointer on ground it can go to, or none begins (`client/command.pmr`);
 - the window menu, opened by a right click on the title bar and closed by Escape, with W down.
 
 None begins with a guard up or a blow drawn back, as none can in the game as it ships: SDL keeps Alt+Space from Windows, and the title cannot be taken while a button is down inside (both seen in the second run).
@@ -57,7 +57,7 @@ None begins with a guard up or a blow drawn back, as none can in the game as it 
 | Criterion | Disproved by |
 |---|---|
 | The man stays theirs | in a hold over 1000 ms between two of the player's commands at the host or two snapshots at the client; or the host's log says of their seat `silent for` or `out of reach for` |
-| Nothing runs on by itself | a swing or an order goes out from the press to 1 s after the letting go; or from 1 s after the press the man goes over 1 m (walking on he would go over ten), or has his guard up or a blow drawn |
+| Nothing runs on by itself | a swing or an order goes out from the press to 1 s after the letting go; or from 1 s after the press the man goes over 1 m (walking on he would go over ten), or has his guard up or a blow drawn, or a march is still being drawn; or the camera turns over 1 degree from the press to 1 s after the letting go |
 | Linux and the frame's cost | on Linux the diff does more than call the same pump by another name; the probe's 0.1 ms |
 | Before and after | main's run does *not* say `silent for` in the same holds, or the man was not walking, or no march being drawn, as a hold began: then the trial shows nothing |
 
