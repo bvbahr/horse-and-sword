@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -43,6 +43,7 @@ Nothing but the landing.
 - GitHub's Windows run 53092491478 on `c447271d`, the client's lines and the mends of the server's among them, passed whole. With the text selected the server saved 133 ms (Break) and 81 ms (Close) after it was asked and was gone after 1148 and 1086 ms; a client that hosts for itself drew on, its lines came in order once the text was let go, and it was gone 1056 ms after its window was closed. The refused graphics driver is told of again.
 - On the same commit `mise run check`, `check:traps`, the smoke runs and `net:hash` (as before) passed, and two games played by keys held in every point. Each new test was seen failing with its fault.
 - GPT 6.3 astra found one medium and four low in the client's part, and held all five mended in its second look (shelf, `host-lines/reviews/client-part-r1.md` and `-r2.md`); the two low ones it then found, both in tests, are mended as well. On `347df274` `check:traps` (661 passed, 0 failed), the smoke runs and `net:hash` passed.
+- GitHub's Windows run 53094878259 on `43677502`, with the mends of the review, passed whole: saved 151 and 114 ms after it was asked, gone after 1159 and 1134 ms, the client 1039 ms after its window was closed. What came after it changes tests on Linux alone, and main's lock files, which had their own Windows run. With main merged in (`a7882bc8`) `mise run check` and `check:traps` (662 passed, 0 failed) passed.
 - Not tried: a Windows 10 machine, two machines with a real adapter, Pause or Ctrl+S on Windows, and a guest's client with its own text selected.
 
 ## Harvest
