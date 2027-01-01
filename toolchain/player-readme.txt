@@ -110,8 +110,9 @@ The server saves the battle in battle.save, in this folder, now and then and whe
 same line with --resume battle.save added. Without that a new battle begins, and its save replaces the old one.
 
 A battle opened to the internet keeps its code in battle.save.code, so that the lines you sent stay good when it goes
-on. Do not hand that file on with the save. To shut out whoever has the old lines, stop the server, delete that file,
-and start the server again as above with --resume battle.save: it makes a new code and prints new lines.
+on. Do not hand that file on with the save. To shut out whoever has the old lines, stop the server and start it again
+as above with --resume battle.save and --new-code added: it makes a new code and prints new lines, which you send to
+those you still want. Add --new-code for that one start only, as every start with it makes another code.
 
 What it runs on
 ---------------
