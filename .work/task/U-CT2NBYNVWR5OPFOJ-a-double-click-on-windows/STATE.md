@@ -36,10 +36,10 @@ Land it, then ask the owner on a sheet: the words that are new, a line for who h
 ## Evidence
 The ways were weighed on GitHub's runners with a stand-in program (run 53103488321: Server 2022, Server 2025, Windows 11 on ARM; the shelf's `window/double-click-trial/`). The product's own check, `.github/scripts/check-double-click.ps1`, runs in every Windows run on Server 2025.
 
-- **No console window after a double click:** run 53107693934, the packed game and the same game without its manifest, which is how a Windows before 11 24H2 takes it; each had the keyboard. Before 24H2 a console flashes: 20–40 ms in the classic console, 75–190 ms in Windows Terminal (the stand-in, on the three systems).
+- **No console window after a double click:** run 53108104218, the packed game and the same game without its manifest, which is how a Windows before 11 24H2 takes it; each had the keyboard. Before 24H2 a console flashes: 20–40 ms in the classic console, 75–190 ms in Windows Terminal (the stand-in, on the three systems).
 - **Shells and scripts as before:** the same run typed host, join and resume in PowerShell and read what they said; a script that started the game with its streams in files read them. Command Prompt and Windows Terminal, and that the shell waits: the stand-in alone, in 5 starts on each system.
 - **A failed start:** a box with the keyboard and no console, closed by Enter. A failure in the middle of a battle goes through the same box and was not tried on Windows.
-- **The server:** after a double click its window stayed until Enter; closed instead, the server was gone in 47 ms; started by a script it waited for nobody. Under wine Space did not end the wait and Enter did. Not tried: a failure once the battle runs.
+- **The server:** after a double click its window stayed until Enter; closed instead, the server was gone in 57 ms; started by a script it waited for nobody. Under wine Space did not end the wait and Enter did. Not tried: a failure once the battle runs.
 - **Checks on the code of 808bc890:** `mise run check` passed, `mise run check:traps` passed with 663 tests. Review by GPT 6.3 astra (the shelf's `window/reviews/double-click-r1.md`): nothing at medium or above, 6 low; 2 mended, 4 dropped as too rare to cost a player anything.
 
 Not covered: a real Windows 10, a `.bat` (its window is its own and stays), a server that panics, a server started from another launcher than the desktop.
