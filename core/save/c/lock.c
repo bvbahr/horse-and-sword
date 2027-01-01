@@ -114,7 +114,12 @@ static void unlock_and_close_win(HANDLE file) {
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "unix_lock_file.h"
+
 #define PATH_MOST 4096
+
+// Set by tests, to have every owner be another's, as on a disk that gives each file one owner. It only refuses more.
+static int owners_refused = 0;
 
 static int copy_path(const uint8_t *path, int64_t length, char *out, int64_t *err_out) {
 	if (length <= 0 || memchr(path, 0, (size_t)length) != NULL) {
@@ -139,7 +144,7 @@ static int validate_unix_sidecar(int fd, struct stat *st_out, int64_t *err_out) 
 		*err_out = (int64_t)EINVAL;
 		return 0;
 	}
-	if (st_out->st_uid != geteuid()) {
+	if (st_out->st_uid != geteuid() || owners_refused) {
 		*err_out = (int64_t)EACCES;
 		return 0;
 	}
@@ -161,7 +166,7 @@ static void unlock_and_close_unix(int fd) {
 // Opens `path` (created private if absent, refusing symlinks/reparse points, non-regular files such as FIFOs,
 // foreign-owned files, and multiply hard-linked files), takes an exclusive non-blocking lock on it, re-validates
 // the locked descriptor against link/ownership races, and tightens any pre-existing permissive or umask-masked
-// sidecar in place without replacing the locked inode/handle.
+// sidecar in place without replacing the locked inode/handle. A sidecar its call made and then refuses is removed.
 // Returns 0 when locked (setting `*handle_out`), 1 when another holder owns the lock, -1 on open/validation failure,
 // -2 on lock failure, or -3 on permission/ACL tightening failure (setting `*err_out` on negative returns).
 int64_t pmr_file_open_lock(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *err_out) {
@@ -226,28 +231,30 @@ int64_t pmr_file_open_lock(const uint8_t *path, int64_t length, int64_t *handle_
 #else
 	char buf[PATH_MOST];
 	if (!copy_path(path, length, buf, err_out)) return -1;
-	int fd;
-	do {
-		fd = open(buf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, (mode_t)0600);
-	} while (fd < 0 && errno == EINTR);
+	int made = 0;
+	int fd = pmr_unix_open_lock_file(buf, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, &made);
 	if (fd < 0) {
 		*err_out = (int64_t)errno;
 		return -1;
 	}
 	struct stat st;
 	if (!validate_unix_sidecar(fd, &st, err_out)) {
+		if (made) pmr_unix_remove_made(buf, fd);
 		close(fd);
 		return -1;
 	}
 	while (flock(fd, LOCK_EX | LOCK_NB) != 0) {
 		int code = errno;
 		if (code == EINTR) continue;
+		int held = code == EWOULDBLOCK || code == EAGAIN;
+		if (made && !held) pmr_unix_remove_made(buf, fd);
 		close(fd);
-		if (code == EWOULDBLOCK || code == EAGAIN) return 1;
+		if (held) return 1;
 		*err_out = (int64_t)code;
 		return -2;
 	}
 	if (!validate_unix_sidecar(fd, &st, err_out)) {
+		if (made) pmr_unix_remove_made(buf, fd);
 		unlock_and_close_unix(fd);
 		return -1;
 	}
@@ -255,6 +262,7 @@ int64_t pmr_file_open_lock(const uint8_t *path, int64_t length, int64_t *handle_
 		while (fchmod(fd, (mode_t)0600) != 0) {
 			if (errno == EINTR) continue;
 			int code = errno;
+			if (made) pmr_unix_remove_made(buf, fd);
 			unlock_and_close_unix(fd);
 			*err_out = (int64_t)code;
 			return -3;
@@ -355,6 +363,13 @@ int64_t pmr_lock_make_own_file(const uint8_t *path, int64_t length, int64_t *err
 	}
 	close(fd);
 	return 1;
+#endif
+}
+
+// Has every later check of a lock file's owner refuse it (used by Unix tests; no-op on Windows).
+void pmr_lock_refuse_owners(void) {
+#ifndef _WIN32
+	owners_refused = 1;
 #endif
 }
 

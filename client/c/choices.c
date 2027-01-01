@@ -343,7 +343,16 @@ static int64_t choices_lock_shared_handle(int64_t handle, int64_t can_tighten, i
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../core/save/c/unix_lock_file.h"
+
 #define PATH_MOST 4096
+
+// What the opening tells the locking, besides the descriptor: whether this call made the file.
+#define OPENED_FOUND 1
+#define OPENED_MADE  2
+
+// Set by tests, to have every owner be another's, as on a disk that gives each file one owner. It only refuses more.
+static int owners_refused = 0;
 
 static int copy_path(const uint8_t *path, int64_t length, char *out, int64_t *err_out) {
 	if (length <= 0 || memchr(path, 0, (size_t)length) != NULL) {
@@ -368,7 +377,7 @@ static int validate_unix_sidecar(int fd, struct stat *st_out, int64_t *err_out) 
 		*err_out = (int64_t)(S_ISDIR(st_out->st_mode) ? EISDIR : EINVAL);
 		return 0;
 	}
-	if (st_out->st_uid != geteuid()) {
+	if (st_out->st_uid != geteuid() || owners_refused) {
 		*err_out = (int64_t)EACCES;
 		return 0;
 	}
@@ -386,87 +395,71 @@ static void unlock_and_close_unix(int fd) {
 	close(fd);
 }
 
-// Opens an existing regular, owner-matched, single-link file read-only without following symlinks or blocking on FIFOs.
-// Returns 1 on success (`*fd_out` set), 0 when absent (`ENOENT`), or -1 on hard error (`*err_out` set).
-static int open_existing_shared_unix(const char *buf, int *fd_out, int64_t *err_out) {
-	int fd;
-	do {
-		fd = open(buf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-	} while (fd < 0 && errno == EINTR);
+static int64_t choices_open_shared_handle(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *opened_out, int64_t *err_out) {
+	char buf[PATH_MOST];
+	if (!copy_path(path, length, buf, err_out)) return -1;
+	int made = 0;
+	int fd = pmr_unix_open_lock_file(buf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, &made);
 	if (fd < 0) {
 		int code = errno;
+		struct stat there;
+		// none is there and none can be made: the read-only folder of an options file from before there were lock files
+		if ((code == EACCES || code == EROFS || code == EPERM) && lstat(buf, &there) != 0 && errno == ENOENT) {
+			return 1;
+		}
 		*err_out = (int64_t)code;
-		return code == ENOENT ? 0 : -1;
+		return -1;
+	}
+	if (made) {
+		// another client opens it for reading, which the umask may have taken from the mode it was made with
+		while (fchmod(fd, (mode_t)0600) != 0) {
+			int code = errno;
+			if (code == EINTR) continue;
+			pmr_unix_remove_made(buf, fd);
+			close(fd);
+			*err_out = (int64_t)code;
+			return -3;
+		}
 	}
 	struct stat st;
 	if (!validate_unix_sidecar(fd, &st, err_out)) {
+		if (made) pmr_unix_remove_made(buf, fd);
 		close(fd);
 		return -1;
 	}
-	*fd_out = fd;
-	return 1;
-}
-
-static int64_t choices_open_shared_handle(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *can_tighten_out, int64_t *err_out) {
-	char buf[PATH_MOST];
-	if (!copy_path(path, length, buf, err_out)) return -1;
-	int fd = -1;
-	int opened = open_existing_shared_unix(buf, &fd, err_out);
-	if (opened < 0) return -1;
-	if (opened == 0) {
-		int cfd;
-		do {
-			cfd = open(buf, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NONBLOCK, (mode_t)0600);
-		} while (cfd < 0 && errno == EINTR);
-		if (cfd >= 0) {
-			while (fchmod(cfd, (mode_t)0600) != 0) {
-				int code = errno;
-				if (code == EINTR) continue;
-				close(cfd);
-				*err_out = (int64_t)code;
-				return -3;
-			}
-			close(cfd);
-		} else {
-			int create_err = errno;
-			if (create_err == EACCES || create_err == EROFS || create_err == EPERM) {
-				struct stat lst;
-				if (lstat(buf, &lst) != 0 && errno == ENOENT) {
-					return 1;
-				}
-			} else if (create_err != EEXIST) {
-				*err_out = (int64_t)create_err;
-				return -1;
-			}
-		}
-		if (open_existing_shared_unix(buf, &fd, err_out) <= 0) {
-			return -1;
-		}
-	}
 	*handle_out = (int64_t)fd;
-	*can_tighten_out = 1;
+	*opened_out = made ? OPENED_MADE : OPENED_FOUND;
 	return 0;
 }
 
-static int64_t choices_lock_shared_handle(int64_t handle, int64_t can_tighten, int64_t *err_out) {
+static int64_t choices_lock_shared_handle(const uint8_t *path, int64_t length, int64_t handle, int64_t opened, int64_t *err_out) {
 	int fd = (int)handle;
+	char buf[PATH_MOST];
+	if (!copy_path(path, length, buf, err_out)) {
+		close(fd);
+		return -1;
+	}
+	int made = opened == OPENED_MADE;
 	while (flock(fd, LOCK_SH) != 0) {
 		int code = errno;
 		if (code == EINTR) continue;
+		if (made) pmr_unix_remove_made(buf, fd);
 		close(fd);
 		*err_out = (int64_t)code;
 		return -2;
 	}
 	struct stat st;
 	if (!validate_unix_sidecar(fd, &st, err_out)) {
+		if (made) pmr_unix_remove_made(buf, fd);
 		unlock_and_close_unix(fd);
 		return -1;
 	}
-	if (can_tighten && (st.st_mode & 07777) != 0600) {
+	if ((st.st_mode & 07777) != 0600) {
 		while (fchmod(fd, (mode_t)0600) != 0) {
 			int code = errno;
 			if (code == EINTR) continue;
 			if (code == EROFS || code == EACCES || code == EPERM) break;
+			if (made) pmr_unix_remove_made(buf, fd);
 			unlock_and_close_unix(fd);
 			*err_out = (int64_t)code;
 			return -3;
@@ -479,7 +472,7 @@ static int64_t choices_lock_shared_handle(int64_t handle, int64_t can_tighten, i
 // Opens `path` (creating private if absent, refusing symlinks/reparse points, non-regular files such as FIFOs,
 // foreign-owned files, and multiply hard-linked files), acquires a blocking exclusive lock, re-validates after lock
 // against link/ownership races, and tightens any pre-existing permissive or umask-masked sidecar in place without
-// replacing the locked inode/handle.
+// replacing the locked inode/handle. A sidecar its call made and then refuses is removed.
 // Returns 0 when locked (`*handle_out` set), -1 on open/validation failure, -2 on lock failure, or -3 on tightening
 // failure (`*err_out` set).
 int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *err_out) {
@@ -539,27 +532,28 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 #else
 	char buf[PATH_MOST];
 	if (!copy_path(path, length, buf, err_out)) return -1;
-	int fd;
-	do {
-		fd = open(buf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, (mode_t)0600);
-	} while (fd < 0 && errno == EINTR);
+	int made = 0;
+	int fd = pmr_unix_open_lock_file(buf, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, &made);
 	if (fd < 0) {
 		*err_out = (int64_t)errno;
 		return -1;
 	}
 	struct stat st;
 	if (!validate_unix_sidecar(fd, &st, err_out)) {
+		if (made) pmr_unix_remove_made(buf, fd);
 		close(fd);
 		return -1;
 	}
 	while (flock(fd, LOCK_EX) != 0) {
 		int code = errno;
 		if (code == EINTR) continue;
+		if (made) pmr_unix_remove_made(buf, fd);
 		close(fd);
 		*err_out = (int64_t)code;
 		return -2;
 	}
 	if (!validate_unix_sidecar(fd, &st, err_out)) {
+		if (made) pmr_unix_remove_made(buf, fd);
 		unlock_and_close_unix(fd);
 		return -1;
 	}
@@ -567,6 +561,7 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 		while (fchmod(fd, (mode_t)0600) != 0) {
 			int code = errno;
 			if (code == EINTR) continue;
+			if (made) pmr_unix_remove_made(buf, fd);
 			unlock_and_close_unix(fd);
 			*err_out = (int64_t)code;
 			return -3;
@@ -577,19 +572,33 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 #endif
 }
 
+// Phase 2 of shared lock acquisition (for deterministic post-lock race tests): takes ownership of a handle from
+// `pmr_choices_open_shared_prepared`, acquires the blocking shared lock, re-validates, and tightens in place. `opened`
+// is what phase 1 told of the handle, and `path` the one it opened.
+int64_t pmr_choices_finish_shared_lock(const uint8_t *path, int64_t length, int64_t handle, int64_t opened, int64_t *err_out) {
+#ifdef _WIN32
+	// Windows goes by the handle and has no use for the name
+	(void)path;
+	(void)length;
+	return choices_lock_shared_handle(handle, opened, err_out);
+#else
+	return choices_lock_shared_handle(path, length, handle, opened, err_out);
+#endif
+}
+
 // Opens `path` for a blocking shared lock (creating a private `0600` / protected-ACL sidecar when absent and writable,
 // refusing symlinks/reparse points, non-regular files such as FIFOs, foreign-owned files, and multiply hard-linked
 // files both before and after acquiring the lock, and safely tightening permissive existing sidecars in place when
-// writable without breaking read-only folders).
+// writable without breaking read-only folders). On Unix a refusal removes the sidecar its call made.
 // Returns 0 when locked (`*handle_out` set), 1 when no sidecar exists and creation is denied by read-only/access
 // permissions (legacy read-only folder fallback), -1 on open/validation failure, -2 on lock failure, or -3 on
 // permission enforcement failure (`*err_out` set).
 int64_t pmr_choices_open_shared(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *err_out) {
 	int64_t handle = -1;
-	int64_t can_tighten = 0;
-	int64_t status = choices_open_shared_handle(path, length, &handle, &can_tighten, err_out);
+	int64_t opened = 0;
+	int64_t status = choices_open_shared_handle(path, length, &handle, &opened, err_out);
 	if (status != 0) return status;
-	status = choices_lock_shared_handle(handle, can_tighten, err_out);
+	status = pmr_choices_finish_shared_lock(path, length, handle, opened, err_out);
 	if (status != 0) return status;
 	*handle_out = handle;
 	return 0;
@@ -597,14 +606,8 @@ int64_t pmr_choices_open_shared(const uint8_t *path, int64_t length, int64_t *ha
 
 // Phase 1 of shared lock acquisition (for deterministic post-lock race tests): opens/creates and runs pre-lock
 // validation without acquiring the shared lock yet.
-int64_t pmr_choices_open_shared_prepared(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *can_tighten_out, int64_t *err_out) {
-	return choices_open_shared_handle(path, length, handle_out, can_tighten_out, err_out);
-}
-
-// Phase 2 of shared lock acquisition (for deterministic post-lock race tests): takes ownership of a handle from
-// `pmr_choices_open_shared_prepared`, acquires the blocking shared lock, re-validates, and tightens in place.
-int64_t pmr_choices_finish_shared_lock(int64_t handle, int64_t can_tighten, int64_t *err_out) {
-	return choices_lock_shared_handle(handle, can_tighten, err_out);
+int64_t pmr_choices_open_shared_prepared(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *opened_out, int64_t *err_out) {
+	return choices_open_shared_handle(path, length, handle_out, opened_out, err_out);
 }
 
 // Releases the lock held on `handle` and closes it.
@@ -613,6 +616,13 @@ void pmr_choices_unlock_close(int64_t handle) {
 	unlock_and_close_win((HANDLE)(intptr_t)handle);
 #else
 	unlock_and_close_unix((int)handle);
+#endif
+}
+
+// Has every later check of a lock file's owner refuse it (used by Unix tests; no-op on Windows).
+void pmr_choices_refuse_owners(void) {
+#ifndef _WIN32
+	owners_refused = 1;
 #endif
 }
 
