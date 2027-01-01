@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -28,8 +28,14 @@ Out: how anything looks; other calls that GLSL leaves undefined, which are repor
 B-YTDU3P4Y7KJDMZFR, found 2026-12-30 in the review of the five cheap looks, and older than they are.
 
 ## Next
-A coder turns the calls round and writes the test.
+Landed on main as f8066701, together with U-PVEAMHVWAFNNZEDK; close.
 
 ## Evidence
+- Criterion 1: 52 calls turned, those with reckoned edges among them; every changed line was read by the lead and by the reviewer.
+- Criterion 2: 116 stills by day and night, near and far, are at most 2 of 255 from main's. Of 14 turned calls that were broken on purpose, 12 show in those stills and 2 do not; the other 38 were not tried so.
+- Criterion 3: the test in `client/shaders_test.pmr` refuses plain numbers the wrong way round and fails on the shaders as they were.
+- Check, smoke (12 of 12) and Windows run 53198468861 passed on 2dae35cf, and again on what landed (Windows run 53200852420).
+- Review on the shelf, shaders/reviews/steps-the-right-way-round-r1.md.
 
 ## Harvest
+- [x] learning: a picture from one card does not prove a shader right -> L-KZ6KCEUSFJWWELIY
