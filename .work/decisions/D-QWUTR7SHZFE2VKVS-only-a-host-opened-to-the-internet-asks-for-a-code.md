@@ -6,6 +6,7 @@ read_if:
 refs:
   - core/net/udp.pmr#at_home
   - core/net/code_file.pmr#kept
+  - core/net/serve.pmr#Asks
   - server/main.pmr
 ---
 
@@ -25,4 +26,5 @@ A host asks for a code only if its owner opened it to the internet. One that was
 ## Consequences
 - Who plays over a VPN with such addresses has to open the battle to the internet.
 - A provider that lets forged home addresses through still reaches a host at home, but hears no answer and so gets no seat.
-- A battle keeps its code for as long as it is saved. To shut somebody out, the owner deletes the code's file and sends a new line round.
+- A battle keeps its code for as long as it is saved. To shut somebody out, the host goes on from the save with `--new-code` and sends the new line round. Nobody has to delete a file beside the battle's own.
+- The new code is kept beside the save the battle came from too, so that going on from that one again does not let the old line in. A copy an earlier run saved under another name keeps the old code.
