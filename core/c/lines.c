@@ -189,13 +189,15 @@ void pmr_lines_say(int64_t stream, const uint8_t *line, int64_t count) {
 	give();
 }
 
-void pmr_lines_finish(void) {
+// Waits a second at most for all that was queued to be written: whether it was.
+int64_t pmr_lines_finish(void) {
 	int64_t until = now_ms() + 1000;
 	for (;;) {
 		take();
 		int pending = used > 0 || left_out > 0 || writing;
 		give();
-		if (!pending || now_ms() >= until) return;
+		if (!pending) return 1;
+		if (now_ms() >= until) return 0;
 		nap();
 	}
 }
