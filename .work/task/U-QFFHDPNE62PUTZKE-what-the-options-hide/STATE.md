@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -37,6 +37,7 @@ Land it and close.
 - **The player's text** says that one line is printed where both addresses are the same.
 - **Review** by GPT 6.3 astra (the shelf's `window/reviews/options-hide-r1.md`): nothing above low, 3 low, all mended.
 - **Checks on 3cb56101:** `mise run check`, `mise run smoke` and `mise run net:hash` passed, the last with the digest as before.
+- **On 2d7b2577, with main's double click merged in:** `mise run check` and Windows run 53109509988 passed.
 
 Not tried: a real display, a slow lookup, Windows by hand. In a first round begun from flags a screen takes the mouse buttons and its own keys alone, so a W held as it closes goes on walking, as it did.
 
