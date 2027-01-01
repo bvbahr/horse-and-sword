@@ -667,48 +667,6 @@ fn threat_dist_between(commander: *Commander, first: int, second: int) -> f32 {
     return commander.threat_dist_cache[first * commander.plans.len() + second]
 }
 
-// Best live enemy for `form_idx` whose physical `body_clear <= max_phys_clear_m` (or all live enemies when
-// `max_phys_clear_m < 0.0`). Physical contact (`<= contact_clear_m`) outranks non-contacting enemies; among
-// non-contacting enemies, ranks by heading-independent `threat_dist_between` (tie-break: centroid distance, index).
-fn nearest_threat_within(commander: *Commander, w: *world::World, side_idx: int, form_idx: int, max_phys_clear_m: f32) -> int {
-    let contact_clear = w.drills[w.formations[form_idx].drill].contact_clear_m
-    let form_count    = w.formations.len()
-    let mut best             = -1
-    let mut best_contact     = false
-    let mut best_phys: f32   = 0.0
-    let mut best_threat: f32 = 0.0
-    let mut best_center: f32 = 0.0
-    for other in 0..form_count {
-        if commander.snap_alive[other] == 0 or w.formations[other].side == side_idx {
-            continue
-        }
-        let dphys = body_clear_between(commander, form_idx, other)
-        if max_phys_clear_m >= 0.0 and dphys > max_phys_clear_m {
-            continue
-        }
-        let in_contact = dphys <= contact_clear
-        let dthreat    = threat_dist_between(commander, form_idx, other)
-        let dcenter    = geometry::body_distance(&commander.body_boxes[form_idx], &commander.body_boxes[other])
-        let better     = if best < 0 {
-            true
-        } else if in_contact != best_contact {
-            in_contact
-        } else if in_contact {
-            dphys < best_phys or (dphys == best_phys and dcenter < best_center)
-        } else {
-            dthreat < best_threat or (dthreat == best_threat and dcenter < best_center)
-        }
-        if better {
-            set best         = other
-            set best_contact = in_contact
-            set best_phys    = dphys
-            set best_threat  = dthreat
-            set best_center  = dcenter
-        }
-    }
-    return best
-}
-
 // Centralized AI commandability predicate: only AI-commanded formations with at least one living non-player soldier
 // may claim missions, hold operational assignments, or receive AI orders.
 fn is_commandable(commander: *Commander, w: *world::World, form_idx: int) -> bool {
@@ -1516,10 +1474,119 @@ fn evaluate_screen_retention(
     return ScreenRetention.RetainScreen
 }
 
+// Whether blades have met, from what a save holds: this tick's contact is known only once the drill has run, and the
+// commander decides before it. A brawl keeps no count of contact, so a company that brawls goes by who is at arm's length.
+fn blades_met(commander: *Commander, w: *world::World, form_idx: int) -> bool {
+    let form    = &w.formations[form_idx]
+    let profile = &w.drills[form.drill]
+    return if profile.manoeuvre == content::Manoeuvre.Brawl {
+        commander.body_nearest_enemy[form_idx] >= 0 and (commander.body_nearest_clear[form_idx] <= profile.contact_clear_m)
+    } else {
+        form.contact_ticks > 0 and form.no_contact_ticks == 0
+    }
+}
+
+// The foe to whom the drill turns a company that stands, or -1. One that marches or brawls has a focus too, but does not
+// turn to it.
+fn faced_foe(commander: *Commander, w: *world::World, side_idx: int, form_idx: int) -> int {
+    let form    = &w.formations[form_idx]
+    let profile = &w.drills[form.drill]
+    let faced   = form.focus_enemy
+    let turns   = form.held and profile.wheel_on_hold and profile.manoeuvre != content::Manoeuvre.Brawl
+    return if turns and faced >= 0 and commander.snap_alive[faced] > 0 and w.formations[faced].side != side_idx {
+        faced
+    } else {
+        -1
+    }
+}
+
+// The body of `foe` when he has walked on as he does now, for `seconds` at most, until he is nearest to the place of a
+// company.
+fn box_when_nearest(commander: *Commander, w: *world::World, form_idx: int, foe: int, seconds: f32) -> geometry::OccupiedBox {
+    let mine  = &commander.body_boxes[form_idx]
+    let vel_x = w.formations[foe].vel_x
+    let vel_y = w.formations[foe].vel_y
+    let mut foe_box = commander.body_boxes[foe]
+    let nearest_in_s = ((mine.x - foe_box.body_x) * vel_x + (mine.y - foe_box.body_y) * vel_y) / max(vel_x * vel_x + vel_y * vel_y, 0.0001)
+    let walks_s      = clamp(nearest_in_s, 0.0, seconds)
+    set foe_box.x      += vel_x * walks_s
+    set foe_box.y      += vel_y * walks_s
+    set foe_box.body_x += vel_x * walks_s
+    set foe_box.body_y += vel_y * walks_s
+    return foe_box
+}
+
+// Whether `foe` is within reach of the place of a company, or will be if he walks on.
+fn makes_for(commander: *Commander, w: *world::World, form_idx: int, foe: int, intent: *ai_plan::PlanIntent) -> bool {
+    let mine    = &commander.body_boxes[form_idx]
+    let foe_box = box_when_nearest(commander, w, form_idx, foe, math32::MAX_F32)
+    return geometry::body_clearance(mine.x, mine.y, &foe_box) <= intent.hold_engage_m
+}
+
+// Whether `foe`, if he walks on, is within reach of a company before an order given to it now could wear off.
+fn soon_in_reach(commander: *Commander, w: *world::World, form_idx: int, foe: int, intent: *ai_plan::PlanIntent) -> bool {
+    let foe_box = box_when_nearest(commander, w, form_idx, foe, f32(intent.task_persist_ticks) * w.dt)
+    return geometry::frontage_clearance(&commander.body_boxes[form_idx], &foe_box) <= intent.hold_engage_m
+}
+
+// Whether a company that does not advance may leave the foe at whom it goes for `foe`: he is about to arrive, or within
+// reach of its place. Its own turning brings nobody nearer to that, so one who was out of reach when it went at the
+// other, and has not stirred since, does not call it back.
+fn calls_back(commander: *Commander, w: *world::World, form_idx: int, foe: int, intent: *ai_plan::PlanIntent) -> bool {
+    return makes_for(commander, w, form_idx, foe, intent) and soon_in_reach(commander, w, form_idx, foe, intent)
+}
+
+// The foe who is near enough to a company for it to leave its place or its line for him, or -1.
+// One that stands goes at the foe it faces already, whom the drill chose, and otherwise at whoever is within reach. But
+// it waits for the one it faces if he will be within reach too before that order could wear off, or it would turn away
+// from him and back. It does not wait when the other makes for it, unless the one it faces is so much nearer that he
+// would call it back at once.
+fn foe_to_engage(commander: *Commander, w: *world::World, side_idx: int, form_idx: int, intent: *ai_plan::PlanIntent, advancing: bool) -> int {
+    let near_foe  = commander.body_nearest_enemy[form_idx]
+    let near_dist = commander.body_nearest_clear[form_idx]
+    if near_foe < 0 {
+        return -1
+    }
+    if form_in_contact(commander, w, form_idx) {
+        let contact_hit = contact_target_for(commander, w, side_idx, form_idx, near_foe)
+        return if contact_hit >= 0 then contact_hit else near_foe
+    }
+    if near_dist <= w.drills[w.formations[form_idx].drill].contact_clear_m {
+        return near_foe
+    }
+    if near_dist > (if advancing then intent.engage_m else intent.hold_engage_m) {
+        return -1
+    }
+    let threat_hit = commander.threat_nearest_enemy[form_idx]
+    if advancing {
+        return if threat_hit >= 0 then threat_hit else near_foe
+    }
+    let faced = faced_foe(commander, w, side_idx, form_idx)
+    if faced >= 0 and (body_clear_between(commander, form_idx, faced) <= intent.hold_engage_m) {
+        return faced
+    }
+    let foe_in_reach = if threat_hit >= 0 and (body_clear_between(commander, form_idx, threat_hit) <= intent.hold_engage_m) {
+        threat_hit
+    } else {
+        near_foe
+    }
+    let waits = faced >= 0 and
+        soon_in_reach(commander, w, form_idx, faced, intent) and
+        (clearly_nearer(commander, form_idx, faced, foe_in_reach, commander.ai_config.execution.waypoint_reissue_m) or not makes_for(commander, w, form_idx, foe_in_reach, intent))
+    return if waits then -1 else foe_in_reach
+}
+
+// Whether `candidate` is a nearer threat than `current` by `margin_m`, in distances that a company's own turning leaves
+// as they are, so that it cannot turn to the one and be sent back to the other.
+fn clearly_nearer(commander: *Commander, form_idx: int, candidate: int, current: int, margin_m: f32) -> bool {
+    return geometry::anchor_corroborates_switch(&commander.body_boxes[form_idx], &commander.body_boxes[current], &commander.body_boxes[candidate]) and
+        (threat_dist_between(commander, form_idx, candidate) + margin_m < threat_dist_between(commander, form_idx, current))
+}
+
 // Shared Phase B1b `EngageSector` re-targeting check: handles dead targets and physical contact overrides first,
 // then compares non-contacting enemies in heading-independent `threat_distance` with genuine hysteresis margins
 // and anchor corroboration so rotating wide OBBs or zero-margin boundaries never induce pendulum target flips.
-// For non-advancing formations (`not advancing`), validates actual target clearance against `hold_release_m` so a
+// For non-advancing formations (`not advancing`), lets go of a target that has drawn off (`within_release`) so a
 // withdrawing target is never retained merely because another enemy stands nearby (M6).
 fn engage_sector_retarget_target(
     commander:  *Commander,
@@ -1565,12 +1632,17 @@ fn engage_sector_retarget_target(
     let locked_on_cur = (cur_phys <= contact_gate) or
         (form.posture == world::Posture.Engaged and form.focus_enemy == cur_target and cur_phys <= profile.disengage_clear_m)
     if not locked_on_cur and phys_near >= 0 and phys_near != cur_target and phys_dist <= contact_gate {
-        return phys_near
+        // Who is at arm's length changes as the company turns from the one to the other. Until blades meet it turns only
+        // to one who is nearer to its place too, as in steps 3 and 4: that cannot send it back again.
+        let nearer_to_place = geometry::anchor_corroborates_switch(&commander.body_boxes[form_idx], &commander.body_boxes[cur_target], &commander.body_boxes[phys_near])
+        if blades_met(commander, w, form_idx) or (nearer_to_place and (advancing or calls_back(commander, w, form_idx, phys_near, intent))) {
+            return phys_near
+        }
     }
 
     // 2b. Non-advancing target release (M6): if `cur_target` withdrew beyond `hold_release_m`, immediately switch
     //     to a qualifying enemy inside `hold_engage_m` if one exists (else return `-1` so Phase B2 returns to Hold).
-    if not advancing and not in_contact and cur_phys > intent.hold_release_m {
+    if not advancing and not in_contact and not within_release(commander, form_idx, cur_target, intent, advancing) {
         if threat_near >= 0 and threat_near != cur_target and body_clear_between(commander, form_idx, threat_near) <= intent.hold_engage_m {
             return threat_near
         }
@@ -1593,7 +1665,7 @@ fn engage_sector_retarget_target(
         } else {
             phys_near
         }
-        if flank_cand >= 0 and flank_cand != cur_target {
+        if flank_cand >= 0 and flank_cand != cur_target and (advancing or calls_back(commander, w, form_idx, flank_cand, intent)) {
             let cand_threat  = threat_dist_between(commander, form_idx, flank_cand)
             let cand_box     = &commander.body_boxes[flank_cand]
             let corroborated = geometry::anchor_corroborates_switch(mine_box, cur_box, cand_box)
@@ -1607,13 +1679,8 @@ fn engage_sector_retarget_target(
 
     // 4. Post-persistence retargeting onto a clearly closer enemy in heading-independent `threat_distance`.
     if not in_contact and hold_ticks >= intent.task_persist_ticks and threat_near >= 0 and threat_near != cur_target {
-        if advancing or body_clear_between(commander, form_idx, threat_near) <= intent.hold_release_m {
-            let cand_threat  = threat_dist_between(commander, form_idx, threat_near)
-            let cand_box     = &commander.body_boxes[threat_near]
-            let corroborated = geometry::anchor_corroborates_switch(mine_box, cur_box, cand_box)
-            if corroborated and (cand_threat + exec.waypoint_reissue_m < cur_threat) {
-                return threat_near
-            }
+        if (advancing or calls_back(commander, w, form_idx, threat_near, intent)) and clearly_nearer(commander, form_idx, threat_near, cur_target, exec.waypoint_reissue_m) {
+            return threat_near
         }
     }
     return -1
@@ -1624,9 +1691,14 @@ fn form_advancing(intent: *ai_plan::PlanIntent, is_refused: bool) -> bool {
     return intent.advancing and (not is_refused)
 }
 
+// Whether `target` is still near enough to go on engaging him, by a clearance that the company's own turning cannot
+// change: going at a foe turns it, and so does giving him up, and it must not give him up or take him again for that.
+fn within_release(commander: *Commander, form_idx: int, target: int, intent: *ai_plan::PlanIntent, advancing: bool) -> bool {
+    let release_m = if advancing then intent.engage_release_m else intent.hold_release_m
+    return geometry::turning_clearance(&commander.body_boxes[form_idx], &commander.body_boxes[target]) <= release_m
+}
+
 // Whether a company keeps the foe it engages, in Phase C and in the corridor assessment alike.
-// A holding one judges by the clearance to that foe, against `hold_release_m` (M6). An advancing one marches on when it
-// gives up, which turns it back to the army's axis, so it judges by a clearance that its own turning cannot change.
 fn engage_sector_stays_assigned(
     commander:  *Commander,
     w:          *world::World,
@@ -1644,11 +1716,7 @@ fn engage_sector_stays_assigned(
     if in_contact {
         return true
     }
-    if not advancing {
-        return body_clear_between(commander, form_idx, target) <= intent.hold_release_m
-    }
-    return hold_ticks < intent.task_persist_ticks or
-        (geometry::turning_clearance(&commander.body_boxes[form_idx], &commander.body_boxes[target]) <= intent.engage_release_m)
+    return (advancing and hold_ticks < intent.task_persist_ticks) or within_release(commander, form_idx, target, intent, advancing)
 }
 
 // Whether placing a formation of `(half_w, depth)` at anchor `(world_x, world_y)` facing unit `(head_x, head_y)`
@@ -2723,34 +2791,39 @@ fn compute_reinforce_order(commander: *mut Commander, w: *world::World, frame: *
     if support_ally < 0 or commander.snap_alive[support_ally] == 0 {
         return
     }
-    let form         = &w.formations[form_idx]
-    let near_self    = nearest_threat_within(commander, w, side_idx, form_idx, intent.engage_m)
-    let near_self_ok = near_self >= 0
+    let form = &w.formations[form_idx]
+    // The foe at whom it has gone on this mission, or -1. An order left over from another task, or from helping another
+    // ally, would hold it to a foe who has nothing to do with the ally that it is sent to help now.
+    let same_reinforce = commander.prev_tasks[form_idx] == Task.ReserveReinforce and commander.prev_support[form_idx] == support_ally
+    let engaging       = same_reinforce and not form.ordered and not form.held and form.assigned_enemy >= 0
+    let gone_at        = if engaging and commander.snap_alive[form.assigned_enemy] > 0 and w.formations[form.assigned_enemy].side != side_idx {
+        form.assigned_enemy
+    } else {
+        -1
+    }
+    // It goes at whoever presses its ally now, and keeps to him once it has gone at him, until he is out of reach. One
+    // whose blades are at it comes before him, and so does one clearly nearer to itself once anybody is near.
     let target_enemy = {
-        let current = commander.plans[form_idx].target_enemy
-        if current >= 0 and commander.snap_alive[current] > 0 and w.formations[current].side != side_idx {
-            if body_clear_between(commander, form_idx, current) <= intent.engage_m or not near_self_ok {
-                current
-            } else {
-                set commander.plans[form_idx].target_enemy = near_self
-                near_self
-            }
+        let pressing = if gone_at >= 0 and within_release(commander, form_idx, gone_at, intent, advancing = true) {
+            gone_at
         } else {
-            let ally_focus      = w.formations[support_ally].focus_enemy
-            let ally_focus_live = ally_focus >= 0 and commander.snap_alive[ally_focus] > 0 and w.formations[ally_focus].side != side_idx
-            let resolved        = if ally_focus_live and body_clear_between(commander, form_idx, ally_focus) <= intent.engage_m {
-                ally_focus
-            } else if near_self_ok {
-                near_self
-            } else if ally_focus_live {
+            let ally_focus = w.formations[support_ally].focus_enemy
+            if ally_focus >= 0 and commander.snap_alive[ally_focus] > 0 and w.formations[ally_focus].side != side_idx {
                 ally_focus
             } else {
                 commander.body_nearest_enemy[support_ally]
             }
-            set commander.plans[form_idx].target_enemy = resolved
-            resolved
+        }
+        let near_self = foe_to_engage(commander, w, side_idx, form_idx, intent, advancing = true)
+        if blades_met(commander, w, form_idx) {
+            contact_target_for(commander, w, side_idx, form_idx, pressing)
+        } else if near_self >= 0 and (pressing < 0 or clearly_nearer(commander, form_idx, near_self, pressing, exec.waypoint_reissue_m)) {
+            near_self
+        } else {
+            pressing
         }
     }
+    set commander.plans[form_idx].target_enemy = target_enemy
     let support_along  = commander.along_lo[support_ally] - exec.reinforce_gap_m
     let support_across = commander.anchor_across[support_ally]
     let raw_pt         = frame_to_world(frame, support_along, support_across)
@@ -2759,14 +2832,10 @@ fn compute_reinforce_order(commander: *mut Commander, w: *world::World, frame: *
     let arrived        = anchor_dist(w, form_idx, point.x, point.y) <= exec.arrive_tol_m
     let confirmed      = form_in_contact(commander, w, form_idx)
     let close_enough   = target_enemy >= 0 and body_clear_between(commander, form_idx, target_enemy) <= intent.engage_m
-    // Once the reserve has reached the support point for this same reinforcement mission and switched to `Engage`
-    // (`not ordered and not held`), latch into combat instead of marching back toward the staging point when pursuing
-    // past `arrive_tol_m`. Requiring the prior task and `support_ally` prevents leaking an `Engage` from `EngageSector`
-    // or a different crisis.
-    let same_reinforce = commander.prev_tasks[form_idx] == Task.ReserveReinforce and commander.prev_support[form_idx] == support_ally
-    let latched_engage = same_reinforce and not form.ordered and not form.held and form.assigned_enemy >= 0 and commander.snap_alive[form.assigned_enemy] > 0 and w.formations[form.assigned_enemy].side != side_idx
 
-    if target_enemy >= 0 and (confirmed or close_enough or arrived or latched_engage) {
+    // Once the reserve has gone at a foe it stays in combat (`gone_at`), instead of marching back toward the staging point
+    // when pursuing past `arrive_tol_m`.
+    if target_enemy >= 0 and (confirmed or close_enough or arrived or gone_at >= 0) {
         clear_stage(&mut commander.plans[form_idx])
         set commander.has_desired[form_idx]    = true
         let eng_cols                           = resolved_columns_for(commander, w, form_idx, target_enemy, exec, intent, in_contact = confirmed, max_half_w = none)
@@ -4151,7 +4220,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     let target_out = cur_target < 0 or
                         commander.snap_alive[cur_target] == 0 or
                         w.formations[cur_target].side == side_idx or
-                        body_clear_between(commander, form_idx, cur_target) > intent.hold_release_m
+                        not within_release(commander, form_idx, cur_target, &intent, advancing = false)
                     if not form_advancing(&intent, commander.refused_mask[form_idx]) and not in_contact and target_out {
                         clear_transient_plan(&mut commander.plans[form_idx])
                     }
@@ -4313,7 +4382,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         let is_refused   = commander.refused_mask[form_idx]
         let my_advancing = form_advancing(&intent, is_refused)
         if not invalid and cur_task == Task.EngageSector {
-            if not my_advancing and not in_contact and (cur_target < 0 or body_clear_between(commander, form_idx, cur_target) > intent.hold_release_m) {
+            if not my_advancing and not in_contact and (cur_target < 0 or not within_release(commander, form_idx, cur_target, &intent, my_advancing)) {
                 set invalid = true
             }
         }
@@ -4323,7 +4392,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             }
         }
         if not invalid and cur_task == Task.RefusedHold {
-            if not is_refused or in_contact or (near_foe >= 0 and near_dist <= intent.hold_engage_m) {
+            if not is_refused or foe_to_engage(commander, w, side_idx, form_idx, &intent, my_advancing) >= 0 {
                 set invalid = true
             }
         }
@@ -4807,17 +4876,10 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             continue
         }
 
-        let ally_focus = w.formations[worst_ally].focus_enemy
-        let pressing   = if ally_focus >= 0 and commander.snap_alive[ally_focus] > 0 and w.formations[ally_focus].side != side_idx {
-            ally_focus
-        } else {
-            commander.body_nearest_enemy[worst_ally]
-        }
         set commander.plans[chosen].committed         = true
         set commander.plans[chosen].task              = Task.ReserveReinforce
         set commander.plans[chosen].leg               = FlankLeg.ClearWing
         set commander.plans[chosen].support_ally      = worst_ally
-        set commander.plans[chosen].target_enemy      = pressing
         set commander.plans[chosen].wing              = 0
         set commander.plans[chosen].poised            = false
         set commander.plans[chosen].flank_stage_ticks = 0
@@ -5501,30 +5563,11 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             if commander.line_is_adv[form_idx] or commander.assigned[form_idx] or not is_commandable(commander, w, form_idx) {
                 continue
             }
-            let form         = &w.formations[form_idx]
-            let is_refused   = commander.refused_mask[form_idx]
-            let my_advancing = form_advancing(&intent, is_refused)
-            let confirmed    = form_in_contact(commander, w, form_idx)
-            let near_foe     = commander.body_nearest_enemy[form_idx]
-            let near_dist    = commander.body_nearest_clear[form_idx]
-            let close_limit  = if my_advancing then intent.engage_m else intent.hold_engage_m
-            let target_foe   = if near_foe >= 0 and (confirmed or near_dist <= close_limit) {
-                if confirmed {
-                    let contact_hit = contact_target_for(commander, w, side_idx, form_idx, near_foe)
-                    if contact_hit >= 0 then contact_hit else near_foe
-                } else if near_dist <= w.drills[form.drill].contact_clear_m {
-                    near_foe
-                } else {
-                    let threat_hit = commander.threat_nearest_enemy[form_idx]
-                    if threat_hit >= 0 and (my_advancing or body_clear_between(commander, form_idx, threat_hit) <= close_limit) {
-                        threat_hit
-                    } else {
-                        near_foe
-                    }
-                }
-            } else {
-                commander.threat_nearest_enemy[form_idx]
-            }
+            let is_refused                         = commander.refused_mask[form_idx]
+            let my_advancing                       = form_advancing(&intent, is_refused)
+            let confirmed                          = form_in_contact(commander, w, form_idx)
+            let close_foe = foe_to_engage(commander, w, side_idx, form_idx, &intent, my_advancing)
+            let target_foe = if close_foe >= 0 then close_foe else commander.threat_nearest_enemy[form_idx]
             let max_hw = line_neighbor_half_w(commander, w, side_idx, form_idx, &exec, fixed_spear_id)
             let want_cols                          = resolved_columns_for(commander, w, form_idx, target_foe, &exec, &intent, in_contact = confirmed, max_half_w = max_hw)
             set commander.line_want_cols[form_idx] = want_cols
@@ -5704,24 +5747,10 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         let my_advancing = form_advancing(&intent, is_refused)
         let confirmed    = form_in_contact(commander, w, form_idx)
         let near_foe     = commander.body_nearest_enemy[form_idx]
-        let near_dist    = commander.body_nearest_clear[form_idx]
-        let close_limit  = if my_advancing then intent.engage_m else intent.hold_engage_m
 
         // Close combat takes precedence over advance/hold/refused defaults.
-        if near_foe >= 0 and (confirmed or near_dist <= close_limit) {
-            let engage_target = if confirmed {
-                let contact_hit = contact_target_for(commander, w, side_idx, form_idx, near_foe)
-                if contact_hit >= 0 then contact_hit else near_foe
-            } else if near_dist <= w.drills[form.drill].contact_clear_m {
-                near_foe
-            } else {
-                let threat_hit = commander.threat_nearest_enemy[form_idx]
-                if threat_hit >= 0 and (my_advancing or body_clear_between(commander, form_idx, threat_hit) <= close_limit) {
-                    threat_hit
-                } else {
-                    near_foe
-                }
-            }
+        let engage_target = foe_to_engage(commander, w, side_idx, form_idx, &intent, my_advancing)
+        if engage_target >= 0 {
             set commander.plans[form_idx].task         = Task.EngageSector
             set commander.plans[form_idx].leg          = FlankLeg.ClearWing
             set commander.plans[form_idx].target_enemy = engage_target
