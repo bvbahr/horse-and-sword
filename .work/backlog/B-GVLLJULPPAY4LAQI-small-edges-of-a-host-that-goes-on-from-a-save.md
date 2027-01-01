@@ -16,3 +16,4 @@ Found in the last review of U-OEMJQUXPKDAA5JMN; none of them costs anybody a bat
 ## Notes
 - Read D-VIJVYGYC4EQGGEWJ first.
 - 2027-01-01: the seat's time goes with U-Z462UT3FIRIHXUWQ. That a player who sat down after the last save reads that their place is gone is meant (D-VIJVYGYC4EQGGEWJ, Consequences). What is left is the code's file restored with looser rights.
+- 2027-01-01: the seat's time is done (35ef63e1).
