@@ -33,7 +33,7 @@ Out: macOS; a new address after the network is back (a friend joins again by a n
 Both have been tried. DESIGN.md holds what is mended and in which steps; step 1 is being built. Step 2 waits for U-3BKRM5JP4FZYRD4R on main.
 
 ## Evidence
-- As the game was, text selected in conhost broke the bounds in every case but one: the host stood for 9.7 s (267 ticks not played), 9.3 s and 28.9 s, until the selection was let go; asked to end by Close or taskkill while stuck it was killed after 5 s with no save, by Break or log off it went on for 15 s and more. In Windows Terminal nothing stopped (Windows run 53073088391, on the throwaway branch `a-host-on-windows-trial` at `90fc001f`).
+- As the game was, text selected in conhost broke a bound in every case, in one of them (nothing to say, then Close) by 27 ms alone: the host stood for 9.7 s (267 ticks not played), 9.3 s and 28.9 s, until the selection was let go; asked to end by Close or taskkill while stuck it was killed after 5 s with no save, by Break or log off it went on for 15 s and more. In Windows Terminal nothing stopped (Windows run 53073088391, on the throwaway branch `a-host-on-windows-trial` at `90fc001f`).
 - On Linux a terminal stopped with Ctrl+S and a full pipe do the same: the host stood for the 5.3 s that the output was shut, and SIGINT left it running.
 - A host whose address, adapter or route was gone for 12 s met every bound, bound to the address and to all: it lived, ticked, said why, and its player had their own seat back (the same run, and two network namespaces on Linux). The bounds were written before either.
 
