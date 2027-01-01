@@ -165,6 +165,12 @@ function Start-Held([string] $picture) {
     $server
 }
 
+# Windows runs a scheduled task, and with it all that the task starts, below the normal priority that a double click
+# gives. A game this script started from there would get next to no processor beside one that Explorer started.
+$self = [Diagnostics.Process]::GetCurrentProcess()
+Write-Host "this script ran at priority $($self.PriorityClass), and goes on at Normal"
+$self.PriorityClass = "Normal"
+
 # The programs Explorer starts have its environment, and this runner's graphics driver is chosen by a variable.
 $driver = [Environment]::GetEnvironmentVariable("GALLIUM_DRIVER", "User")
 if ($env:GALLIUM_DRIVER) { [Environment]::SetEnvironmentVariable("GALLIUM_DRIVER", $env:GALLIUM_DRIVER, "User") }
@@ -204,7 +210,7 @@ try {
     if ((Get-Both) -cne $held) { throw "a second game changed the files of the one that runs:`n$(Get-Both)" }
     [Desk]::Close([IntPtr] [Desk]::Drawing($playing.Id))
     Wait-Exit $playing 0 "the first of two games, its window closed,"
-    Write-Host "a second game while one ran: it played, and left the files alone"
+    Write-Host "a second game while one ran: it played for $([int] ($second.ExitTime - $second.StartTime).TotalSeconds) s, and left the files alone"
 
     # A script that redirects nothing starts a game that nobody reads, so what it says is kept. In a folder that cannot
     # be written to, it plays all the same.
