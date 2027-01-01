@@ -23,6 +23,6 @@ Smaller datagrams would bring such a player into the battle, at the price of a s
 
 ## Consequences
 - The numbers fit the shipped battle of some 5,000. Rounds are counted and not bytes, so a far larger battle costs such a player more.
-- A delta is not rationed: for about two seconds after a standing battle sets off such a player costs more, 2.4 Mbit in the worst second found.
-- What is never confirmed counts as lost, so the client has to say every confirmation once before it says any again.
+- A delta is not rationed: for about two seconds after a standing battle sets off such a player costs more, 2.4 Mbit in the worst second found. The better such a player's confirmations get through, the more blocks go to them as deltas.
+- What is never confirmed counts as lost, so a client has to be able to say of everything it took in that it did (D-X5SRR4UME3L7Y2TM).
 - A player whose way there and back takes more than about two seconds can come to be rationed, as their confirmations come too late to be of use.

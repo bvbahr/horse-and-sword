@@ -10,7 +10,7 @@ refs:
 # L-S4WC6AIEBLZPS2IM A faultless line can look lossy when its confirmations do not all go out
 
 ## Observation
-A player on a faultless line, standing far from the formations, was sent thousands of blocks whole again every half minute, 89 kB a second at 60 frames and 345 kB at 20, where 51 kB do. A snapshot of far blocks owes more confirmations than one packet carries. The client said the newest ones three times over and the rest never, and the host takes what it does not hear of as lost.
+A player on a faultless line, standing far from the formations, was sent thousands of blocks whole again every half minute, 89 kB a second at 60 frames and 345 kB at 20, where 51 kB do. A client then confirmed block by block, and a snapshot of far blocks owed more confirmations than one packet carried. It said the newest ones three times over and the rest never, and the host takes what it does not hear of as lost.
 
 None of the measurements before had shown it, since their simulated line confirmed each block by itself.
 
