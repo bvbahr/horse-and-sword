@@ -2,7 +2,9 @@
 // and, for a process that has given up its own console to reach another's, that console (ask-console.ps1).
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 public static class Desk
@@ -13,6 +15,16 @@ public static class Desk
     [StructLayout(LayoutKind.Sequential)] public struct SmallRect { public short Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct SelectionInfo { public uint Flags; public Coord Anchor; public SmallRect At; }
     [StructLayout(LayoutKind.Sequential)] public struct BufferInfo { public Coord Size, Cursor; public ushort Attributes; public SmallRect Window; public Coord Largest; }
+    // STARTUPINFOW and PROCESS_INFORMATION
+    [StructLayout(LayoutKind.Sequential)] public struct Startup
+    {
+        public int Size;
+        public IntPtr Reserved, Desktop, Title;
+        public int X, Y, Wide, High, CharsWide, CharsHigh, Fill, Flags;
+        public short Show, MoreSize;
+        public IntPtr More, Input, Output, Error;
+    }
+    [StructLayout(LayoutKind.Sequential)] public struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
     // INPUT, whose mouse and keyboard halves lie over each other
     [StructLayout(LayoutKind.Explicit, Size = 40)] struct Input
     {
@@ -51,10 +63,34 @@ public static class Desk
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr window, [Out] char[] name, int length);
     [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessageW(IntPtr window, uint message, IntPtr wide, IntPtr narrow);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int what);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessW(IntPtr application, StringBuilder line, IntPtr process, IntPtr thread, bool inherit, uint flags, IntPtr environment, string folder, ref Startup startup, out Started started);
 
     static void Must(bool worked, string what)
     {
         if (!worked) throw new Exception(what + " failed with Windows error " + Marshal.GetLastWin32Error());
+    }
+
+    // --- a program with one stream
+
+    // Starts `line` in `folder` with a console of its own, its standard error, or else its output, in `file` and no
+    // stream for the rest, and gives its id. Start-Process hands on its own streams in place of those it is not given,
+    // and a script's own may well lead somewhere.
+    public static int StartWithOne(string line, string folder, string file, bool error)
+    {
+        using (var into = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Inheritable))
+        {
+            var startup = new Startup();
+            startup.Size = Marshal.SizeOf(typeof(Startup));
+            startup.Flags = 0x100; // STARTF_USESTDHANDLES
+            IntPtr handle = into.SafeFileHandle.DangerousGetHandle();
+            if (error) startup.Error = handle; else startup.Output = handle;
+            Started started;
+            // 0x10 is CREATE_NEW_CONSOLE
+            Must(CreateProcessW(IntPtr.Zero, new StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, 0x10, IntPtr.Zero, folder, ref startup, out started), "starting " + line);
+            CloseHandle(started.Thread);
+            CloseHandle(started.Process);
+            return started.Id;
+        }
     }
 
     // --- another process's console
