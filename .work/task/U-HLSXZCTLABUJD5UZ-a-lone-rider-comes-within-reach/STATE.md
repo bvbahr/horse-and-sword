@@ -26,7 +26,9 @@ Out: how a company turns (U-PNGPE2343VH7NILW has done that part), how men on foo
 - Nobody is owed a balance or an outcome. The choice comes from saved state, is the same on one thread and on four, and allocates nothing in a tick.
 
 ## Next
-A designer finds why the runs pass out of reach and tries a mend; then a coder builds it.
+A coder builds and tests the mend that was tried. The new run begins while the horse still gallops across the way to the man, its line stops following him from 2 m on, and it is asked for a full gallop all the while, so it drifts past. Now he makes for the place beside his foe until he is as near to it as he passes them, no faster than lets the horse come round, and a run that is out of time goes back to riding up.
+
+Taken by the lead: in companies, riders stand for 6.85 % of their time near a foe where it was 6.42 %, since more of them reach their man. Stands of 3 s and more are 2 in 24 battles, and were 1.
 
 ## Evidence
 
