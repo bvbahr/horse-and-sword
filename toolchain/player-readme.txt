@@ -29,8 +29,8 @@ App & browser control). That takes its protection away from every program you ru
 computers it cannot be turned on again without installing Windows anew. If you do not want that, play on another
 computer.
 
-If the game closes by itself, send whoever helps you the two files log.txt and log-before.txt, which hold what it said
-the last two times it ran. To find them, click in the address bar at the top of any folder window, type
+If the game closes by itself, send whoever helps you the files log.txt and log-before.txt, which hold what it said the
+last times it ran. To find them, click in the address bar at the top of any folder window, type
 %LOCALAPPDATA%\horse-and-sword and press Enter; Windows may show the names without the .txt. The files can hold your
 Windows user name and the network addresses of those you played with, so send them to nobody else.
 @@both
