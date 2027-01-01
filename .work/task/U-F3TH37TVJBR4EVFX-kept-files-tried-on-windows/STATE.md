@@ -33,9 +33,12 @@ Out: the other tests on Windows; macOS; what a host does when its console's text
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The coder gets the four files to run on Windows, on the branch `kept-files-tried-on-windows`.
+All is built on the branch `kept-files-tried-on-windows`. What is left: astra's check of the mends of its first review (gpc21:/opt/coding/share/horse-and-sword/kept-files/reviews/code-r1.md), the whole Windows run 53070734519 on `c87b1520`, and landing.
 
 ## Evidence
+- The first time on Windows (run 53066159307, a throwaway form on `0efb7376`): 29 of the 32 tests passed. In the three others the test was wrong: the runner is elevated, so a file it makes belongs to Administrators, and the game rightly refuses a lock file that is not the user's. They make their files as the user's own now.
+- The game was wrong in one thing. On a disk that keeps no rights (exFAT) a save is refused before a byte is written, as designed, but the lock file made for it stayed, and every later start was refused on it. What a call made and refuses is now removed; three tests hold that on an exFAT disk which the weekly run makes.
+- The read-only-folder parts of the tests of options, saves and partials try nothing on Windows, where a folder has no such mode.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
