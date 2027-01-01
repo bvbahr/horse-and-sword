@@ -30,7 +30,7 @@ Out: macOS; a new address after the network is back (a friend joins again by a n
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-All of DESIGN.md is built, and what GPT 6.3 astra found in the server's part is mended. It asked for changes in the client's part (gpc21:/opt/coding/share/horse-and-sword/host-lines/reviews/client-part-r1.md: one medium, four low), which are being made: the queue takes a whole report, so that nothing waits for one. Then astra on these alone, main merged in, the checks and the landing.
+Nothing but the landing.
 
 ## Evidence
 - As the game was, text selected in conhost broke a bound in every case, in one of them (nothing to say, then Close) by 27 ms alone: the host stood for 9.7 s (267 ticks not played), 9.3 s and 28.9 s, until the selection was let go; asked to end by Close or taskkill while stuck it was killed after 5 s with no save, by Break or log off it went on for 15 s and more. In Windows Terminal nothing stopped (Windows run 53073088391, on the throwaway branch `a-host-on-windows-trial` at `90fc001f`).
@@ -42,6 +42,8 @@ All of DESIGN.md is built, and what GPT 6.3 astra found in the server's part is 
 - GitHub's Windows run 53082158496 on `c56d97dc`: both new cases passed in 63 s together, the server gone 1076 ms (Break) and 1073 ms (Close) after it was asked with the text selected, its save 75 and 56 ms after. The run as a whole failed, in "Refuse a graphics driver that is too old": the client queued why it would not start and ended before it was written, which step 2 mends.
 - GitHub's Windows run 53092491478 on `c447271d`, the client's lines and the mends of the server's among them, passed whole. With the text selected the server saved 133 ms (Break) and 81 ms (Close) after it was asked and was gone after 1148 and 1086 ms; a client that hosts for itself drew on, its lines came in order once the text was let go, and it was gone 1056 ms after its window was closed. The refused graphics driver is told of again.
 - On the same commit `mise run check`, `check:traps`, the smoke runs and `net:hash` (as before) passed, and two games played by keys held in every point. Each new test was seen failing with its fault.
+- GPT 6.3 astra found one medium and four low in the client's part, and held all five mended in its second look (shelf, `host-lines/reviews/client-part-r1.md` and `-r2.md`); the two low ones it then found, both in tests, are mended as well. On `347df274` `check:traps` (661 passed, 0 failed), the smoke runs and `net:hash` passed.
+- Not tried: a Windows 10 machine, two machines with a real adapter, Pause or Ctrl+S on Windows, and a guest's client with its own text selected.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -50,5 +52,6 @@ All of DESIGN.md is built, and what GPT 6.3 astra found in the server's part is 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: pomar's print holds one lock for the whole process and its exit takes it too, so one line that a console holds stops every thread and the end; what is queued is lost to a panic; a check that refuses prints has to know the method form (`x.println()`) as well
-- [ ] backlog: `--observe --skill-readout` on the default battle (5,040 fighters) panics with "observer title is full" (`client/skill_readout.pmr`), older than this task
+- [x] decision: one queue for every line, and no thread of a battle waits for the console → D-MBVPHXXIKLJOEF36
+- [x] learning: pomar's print holds one lock for the whole process and its exit takes it too → L-6F5GEYGZ6PIPQNH4
+- [x] backlog: `--observe --skill-readout` on the default battle (5,040 fighters) panics, older than this task → B-ZTTAFIR6NUWPBXGK
