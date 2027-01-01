@@ -66,7 +66,8 @@ when the faced foe is not about to arrive.** Nothing is added to the save or the
   (`task_persist_ticks`, for as long as an order at another would bind it), if he walks on as he walks now.
 
 "Blades have met" is read from `contact_ticks` and `no_contact_ticks`. `any_contact` is not in a save, and the commander
-decides before the drill sets it again. The rules read nothing else that a save does not hold.
+decides before the drill sets it again. A brawl keeps no count of contact, so there a foe at arm's length has met the
+company, as today. The rules read nothing else that a save does not hold.
 
 **How far the order holds.** The place of a company does not turn with it, but the body round it is measured anew from
 the living men in turned axes, so `threat_distance` and the farthest corner are steady only as far as that measure is. The
@@ -92,7 +93,7 @@ each kind of faced foe:
 | The faced foe | Waits for him | What ends it |
 |---|---|---|
 | comes on | 35 of 126, 4.0 s at most | he is within reach, and the company goes at him |
-| has ended his march, stands, is in reserve | never | |
+| has ended his march, or stands (a foe in reserve was not staged) | never | |
 | fights somebody else | never | |
 | walks past or away | never | |
 
@@ -108,7 +109,7 @@ Measured where a figure or a test is named, otherwise read from the code.
 
 - **The faced foe dies:** the drill takes the nearest within reach in the same tick, the commander follows at his next.
 - **He flees, turns away or goes out of reach:** he is dropped past the release distance, and the company keeps its
-  heading. That comes later than today, by up to half the company's diagonal (12 m for the 40 men of the restaged test).
+  heading. That comes later than today, by up to the way from its place to its farthest corner (12 m for the 40 men of the restaged test).
 - **A nearer one comes up on the flank:** the drill turns to him by the same limits as today.
 - **Two stand equally near:** the nearer middle, then the lower index, and then he is kept.
 - **A player commands it:** a held company follows the same drill rule. A march, its facing and an order to attack are
