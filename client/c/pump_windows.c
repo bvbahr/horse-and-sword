@@ -1,7 +1,8 @@
 // The pump of client/pump_windows.pmr. While a player holds the title bar or an edge, or has the window menu open, Windows
 // runs a message loop of its own inside the call that handed it the press, and that call returns only when they let go. So
-// messages are pumped on a fiber: a timer that any such loop runs hands the thread back to the game in the midst of it, and
-// the next pump goes on where it left off.
+// messages are pumped on a fiber: a timer that such a loop runs hands the thread back to the game in the midst of it, and
+// the next pump goes on where it left off. The loops for the title bar's buttons, and for the right button held on it, run no
+// timer, so those still stop the game.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdbool.h>
