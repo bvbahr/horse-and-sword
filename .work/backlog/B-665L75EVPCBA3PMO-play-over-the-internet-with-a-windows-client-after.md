@@ -20,3 +20,4 @@ Related to B-G44T4S34LIATDSAX (a Windows cross-build from Linux), which would ea
 - The traffic is not encrypted (D-LJ5O5VU4TKOGTEES).
 - Friends start and join from a screen in the game (the owner, 2026-12-28, drive-calls/2026-12-26h-with-friends, how-to-join): "keep it super simple". So the first evening waits for U-3BKRM5JP4FZYRD4R.
 - On a friend's laptop look at what no trial here could show of the window: a second display, 4K, a card maker's own driver, GNOME and KDE (U-IAHDIR6G2A4NV6GU).
+- The start screen is built and on main (U-3BKRM5JP4FZYRD4R waits only for the owner's word on it). What no trial could show, and the first evening has to: play between two homes, what the Windows firewall asks as somebody hosts, and a real graphics card on Windows.
