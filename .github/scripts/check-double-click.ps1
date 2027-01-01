@@ -2,9 +2,11 @@
 # click on the game leaves no console window, a start that fails is told in a box that has the keyboard, and a server
 # that fails keeps its window for a double click alone, until Enter or until the window is closed. Nor may a game that
 # nobody reads lose what it says, a panic's words with it: it is to be in the player's state folder, the run before's
-# beside it, while a game in a shell or with its streams redirected makes no such file. Only Windows has such windows.
+# beside it, while a game in a shell or with a stream of its own redirected makes no such file. Only Windows has such
+# windows.
 #
-# By hand, on a Windows machine, from the repository's root, and with hands off it, as it presses keys:
+# By hand, on a Windows machine, from the repository's root, and with hands off it, as it presses keys. It does not start
+# where a game's files are in the state folder already, which it would write over, and removes those of its own games:
 #
 #     pwsh -ExecutionPolicy Bypass -File .github/scripts/check-double-click.ps1 -Folder <unpacked zip> -Plain <client.exe>
 #         -Probe <panic_probe.exe, with the manifest> -PlainProbe <panic_probe.exe>
@@ -32,6 +34,16 @@ $settleS = 3
 $enter = 0x1C
 $enterAsked = "Press Enter to close this window\.\s*$"
 
+# where a game keeps what it says when nobody reads it, and where that of the run before goes (client/log_file.pmr)
+$state = Join-Path $env:LOCALAPPDATA "horse-and-sword"
+$log = Join-Path $state "log.txt"
+$logBefore = Join-Path $state "log-before.txt"
+$ordinaryEnd = "client: the game ended in the ordinary way"
+
+# before anything is done, and outside what removes the files at the end
+$there = @($log, $logBefore | Where-Object { Test-Path $_ })
+if ($there) { throw "a game's files are there already, which this check would write over: $($there -join ', '). Move them away and run it again." }
+
 $run = Join-Path ([IO.Path]::GetTempPath()) "double-click"
 if (Test-Path $run) { Remove-Item $run -Recurse }
 # a folder with the programs and no content, which is why a start from it fails
@@ -48,12 +60,6 @@ Copy-Item $Plain $older
 foreach ($ours in "horse-and-sword.exe", "horse-and-sword-server.exe", "SDL3.dll") { Copy-Item (Join-Path $Folder $ours) $bare }
 
 $script:started = @()
-
-# where a game keeps what it says when nobody reads it, and where that of the run before goes (client/log_file.pmr)
-$state = Join-Path $env:LOCALAPPDATA "horse-and-sword"
-$log = Join-Path $state "log.txt"
-$logBefore = Join-Path $state "log-before.txt"
-$ordinaryEnd = "client: the game ended in the ordinary way"
 
 function Get-Kept([string] $file) { if (Test-Path $file) { [string] (Get-Content $file -Raw) } else { "" } }
 
@@ -189,6 +195,8 @@ try {
 
     # a second game while one runs finds its file held, and plays all the same
     $playing = Start-Shown $game "game-beside-another"
+    # the last line a game on its start screen says, so that no line of its own comes after the files are taken
+    [void] (Wait-Until { (Get-Kept $log) -match "client: drew a warm-up frame" } "the game on its start screen did not say that it drew a warm-up frame")
     $held = Get-Both
     $second = Keep-Process (Start-Process $older -ArgumentList "--frames", "30" -WorkingDirectory $Folder -PassThru)
     Wait-Exit $second 0 "a second game, while one ran,"
@@ -230,6 +238,7 @@ try {
 
     # A panic, as a Windows that honours the manifest starts the program and as one that passes it over does: its words,
     # and what it said before them.
+    $ways = @()
     foreach ($program in $Probe, $PlainProbe) {
         $name = [IO.Path]::GetFileNameWithoutExtension($program)
         $last = Get-Kept $log
@@ -241,7 +250,13 @@ try {
             throw "log.txt does not hold the panic of $name and what came before it"
         }
         if ((Get-Kept $logBefore) -cne $last) { throw "the file of the run before $name is not beside its own" }
+        $way = [regex]::Match($kept, "panic probe: given (a console: \w+, streams: \w+)").Groups[1].Value
+        if (-not $way) { throw "log.txt does not say how $name was started" }
+        $ways += $way
         Write-Host "${name}: its words and its panic's are in log.txt, and the run before's beside it"
+    }
+    if ($ways[0] -ceq $ways[1]) {
+        throw "this Windows passes the game's manifest over: both panic probes were given $($ways[0]), so the way a double click takes where the manifest is honoured went unseen"
     }
 
     $failing = Start-Shown (Join-Path $bare "horse-and-sword.exe") "failed-start"
@@ -258,6 +273,19 @@ try {
     if ((Get-Content $said -Raw) -notmatch "first snapshot") { throw "what the game said did not reach the script's file:`n$(Get-Content $said -Raw)" }
     if ((Get-Both) -cne $held) { throw "a game with its streams redirected touched the files:`n$(Get-Both)" }
     Write-Host "the game a script started with its streams redirected: the script read what it said, and no file was touched"
+
+    # each stream redirected by itself, and no other stream: a script still reads it
+    foreach ($stream in "error", "output") {
+        $into = Join-Path $run "one-$stream.txt"
+        $held = Get-Both
+        $id = [Desk]::StartWithOne("`"$older`" --frames 30", $Folder, $into, ($stream -eq "error"))
+        $one = Keep-Process (Get-Process -Id $id)
+        Wait-Exit $one 0 "a game with its standard $stream alone redirected"
+        # a short run says nothing on its standard output
+        if ($stream -eq "error" -and (Get-Content $into -Raw) -notmatch "first snapshot") { throw "what the game said on its standard error did not reach the script's file" }
+        if ((Get-Both) -cne $held) { throw "a game with its standard $stream alone redirected touched the files:`n$(Get-Both)" }
+        Write-Host "a game with its standard $stream alone redirected: no file was touched"
+    }
 
     $server = Start-Held "server-failed"
     [Desk]::Front([IntPtr] [long] (Read-Console $server.Id "Window" | Select-Object -Last 1))
@@ -279,8 +307,12 @@ try {
     Write-Host "a server a script started that failed: it waited for nobody"
 } finally {
     foreach ($process in $script:started) {
-        if (-not $process.HasExited) { $process.Kill() }
+        # gone before the files it may hold are removed
+        if (-not $process.HasExited) { $process.Kill(); [void] $process.WaitForExit($settleS * 1000) }
     }
     if ($env:GALLIUM_DRIVER) { [Environment]::SetEnvironmentVariable("GALLIUM_DRIVER", $driver, "User") }
     Remove-Item $older -ErrorAction SilentlyContinue
+    # none was there at the start, so they are of this check's own games
+    Write-Host "--- the files at the end`n$(Get-Both)"
+    Remove-Item $log, $logBefore -ErrorAction SilentlyContinue
 }
