@@ -13,6 +13,9 @@ $ErrorActionPreference = "Stop"
 
 # What Windows gives a console program whose window is closed (CTRL_CLOSE_EVENT's time-out).
 $allowedMs = 5000
+# A server whose lines are held as it ends waits a second for them (core/lines) before it is gone. One gone sooner had
+# none held, and the case has shown nothing.
+$heldMs = 900
 # The longest any one thing is waited for.
 $deadlineS = 60
 # How long the client is suspended: longer than a host lets a player say nothing (content's seat_silence_ms), by enough
@@ -136,6 +139,9 @@ function Test-Held([string] $way) {
         [Desk]::Front($window)
         [Desk]::Key($escape)
         Wait-Until { (Get-Screen $serving.Id) -match "(?s)seat 0 taken by.*$silentLine.*$backLine" } "the host's lines did not come, in the order they were said, once the text was let go"
+        # a host that stood still can answer its client once it goes on, so what it says of that is read too
+        $released = Get-Screen $serving.Id
+        if ($released -match "stood still") { throw "the host stood still while text of its console was selected:`n$released" }
 
         Invoke-HeldReturn $serving $window $playing $log 1
         $said = Invoke-Apart "ask-to-end.ps1" @("-Id", "$($serving.Id)", "-Way", $way)
@@ -146,6 +152,7 @@ function Test-Held([string] $way) {
         $tookMs = [int] ($serving.ExitTime.ToUniversalTime() - $asked).TotalMilliseconds
         if ($serving.ExitCode -ne 0) { throw "the server ended with $($serving.ExitCode), $tookMs ms after it was asked" }
         if ($tookMs -ge $allowedMs) { throw "the server took $tookMs ms to end, of $allowedMs" }
+        if ($tookMs -lt $heldMs) { throw "the server ended $tookMs ms after it was asked, so none of its lines was held as it ended" }
         if (-not (Test-Path $save)) { throw "the server left no save" }
         $savedMs = [int] ((Get-Item $save).LastWriteTimeUtc - $asked).TotalMilliseconds
         if ($savedMs -lt 0) { throw "the server made no save after it was asked to end" }
