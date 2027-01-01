@@ -30,7 +30,7 @@ Out: macOS; a new address after the network is back (a friend joins again by a n
 - Code by a sonnet subagent at effort xhigh; review by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-DESIGN.md holds what is mended and in which steps. Step 1 and the server's part of step 3 are built. GPT 6.3 astra asks for changes in them (gpc21:/opt/coding/share/horse-and-sword/host-lines/reviews/server-part-r1.md), which come next. Its worst finding is step 2's: until then a client that fails to start ends before its reason is written. Step 2, the client's lines, waits for U-3BKRM5JP4FZYRD4R on main, and the client's Windows case comes with it. All of it lands together.
+All of DESIGN.md is built, and what GPT 6.3 astra found in the server's part is mended. It asked for changes in the client's part (gpc21:/opt/coding/share/horse-and-sword/host-lines/reviews/client-part-r1.md: one medium, four low), which are being made: the queue takes a whole report, so that nothing waits for one. Then astra on these alone, main merged in, the checks and the landing.
 
 ## Evidence
 - As the game was, text selected in conhost broke a bound in every case, in one of them (nothing to say, then Close) by 27 ms alone: the host stood for 9.7 s (267 ticks not played), 9.3 s and 28.9 s, until the selection was let go; asked to end by Close or taskkill while stuck it was killed after 5 s with no save, by Break or log off it went on for 15 s and more. In Windows Terminal nothing stopped (Windows run 53073088391, on the throwaway branch `a-host-on-windows-trial` at `90fc001f`).
@@ -40,6 +40,8 @@ DESIGN.md holds what is mended and in which steps. Step 1 and the server's part 
 - New snapshots come after the network is back, which none of those cases showed: with the host's or the client's address gone for 12 s on Linux, the client showed a tick later than the host's at the return 1.0 s after it, and was 1 and 2 ticks behind the host at 10 s (one run of each, real processes, ticks logged by a throwaway build of `b0055ede`).
 - Step 1 and the server's part of step 3: `mise run check`, the smoke runs, `net:hash` (as before) and `check:traps` passed on `c56d97dc`. The three Linux tests of the real server (a full pipe with a player who goes silent and comes back, SIGINT with the pipe full, a reader that has gone) each fail with the lines printed as before.
 - GitHub's Windows run 53082158496 on `c56d97dc`: both new cases passed in 63 s together, the server gone 1076 ms (Break) and 1073 ms (Close) after it was asked with the text selected, its save 75 and 56 ms after. The run as a whole failed, in "Refuse a graphics driver that is too old": the client queued why it would not start and ended before it was written, which step 2 mends.
+- GitHub's Windows run 53092491478 on `c447271d`, the client's lines and the mends of the server's among them, passed whole. With the text selected the server saved 133 ms (Break) and 81 ms (Close) after it was asked and was gone after 1148 and 1086 ms; a client that hosts for itself drew on, its lines came in order once the text was let go, and it was gone 1056 ms after its window was closed. The refused graphics driver is told of again.
+- On the same commit `mise run check`, `check:traps`, the smoke runs and `net:hash` (as before) passed, and two games played by keys held in every point. Each new test was seen failing with its fault.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -48,3 +50,5 @@ DESIGN.md holds what is mended and in which steps. Step 1 and the server's part 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: pomar's print holds one lock for the whole process and its exit takes it too, so one line that a console holds stops every thread and the end; what is queued is lost to a panic; a check that refuses prints has to know the method form (`x.println()`) as well
+- [ ] backlog: `--observe --skill-readout` on the default battle (5,040 fighters) panics with "observer title is full" (`client/skill_readout.pmr`), older than this task

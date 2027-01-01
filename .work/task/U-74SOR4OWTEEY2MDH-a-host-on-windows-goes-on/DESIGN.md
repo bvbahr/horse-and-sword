@@ -18,7 +18,7 @@ One module, `core/lines.pmr` with its C beside it, takes the lines of the server
 - **Ending waits a bounded time**, one second, until nothing is queued, dropped and not told of, or being written. Every way out of the server and the client comes by it, after the save. Should an end take so long that Windows kills the program while it waits, only lines are lost: the save is on the disk.
 - **A reader that has gone away** (a closed pipe) ends neither the battle nor the program.
 
-What is written is byte for byte what was written before.
+What is written is byte for byte what was written before, but for the client's line that names the graphics card: it went through `std/log`, which put a time, a level and a source before it.
 
 ## What it does not do
 - If the console is still shut as the program ends, the lines left in the queue are lost and nothing can say so. Ending within five seconds goes first: Windows kills what does not, and by then the save is on the disk.
