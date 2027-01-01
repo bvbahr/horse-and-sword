@@ -6,6 +6,7 @@
 import "std/time"
 import "std/vecmath"
 import "vendor/gl"
+import "vendor/sdl3"
 import "../core/lines"
 import "./atmosphere"
 import "./banners"
@@ -26,6 +27,17 @@ import "./terrain"
 
 // How many frames late a GPU time is read back, so reading it never waits on the GPU.
 pub let GPU_LAG = 4
+
+// How long a wait for the card goes on before the card is taken for dead: a frame of a second or two on a weak chip and
+// the 11 s for which a first run compiles its shaders stay within it, and a system resets a card that hangs well before.
+let SILENT_S = 20.0
+// The sleep between two looks at the card. A waking may come later than asked, by what the system's timer allows. The
+// card stays busy till then with the GPU_LAG - 1 frames queued behind the one waited for, and idles only if the waking is
+// later than they last.
+let NAP_NS: u64 = 100 * 1000
+// What one look counts for at most: a machine that slept, or a debugger that held the game, in the middle of one gave the
+// card none of that time.
+let LOOK_COUNTS_S = 1.0
 
 // Fainter shadows than this are not drawn at all.
 pub let SHADOWS_FROM: f32 = 0.001
@@ -49,7 +61,19 @@ pub error GlFailed { during: Str, code: u32 }
 // A required active uniform was missing or optimized out of `shader`.
 pub error MissingUniform { shader: Str, name: Str }
 
-pub error RenderError = gl::ShaderFailed | TargetFailed | GlFailed | MissingUniform | shadow_reader::MissingShadowUniform | blood_pass::MissingBloodUniform
+// The card `gpu` had not given what was `awaited` of it after `waited_s` seconds.
+pub error GpuSilent { gpu: Str, awaited: Str, waited_s: int }
+
+// The card `gpu` has no fence that tells when what was `awaited` of it is done: `failed` says what of the fence did.
+pub error FenceFailed { gpu: Str, awaited: Str, failed: Str }
+
+// A card that is to be asked nothing more, as any call of its driver may then wait without end.
+pub error GpuLost = GpuSilent | FenceFailed
+
+pub error RenderError = gl::ShaderFailed | TargetFailed | GlFailed | MissingUniform | GpuLost | shadow_reader::MissingShadowUniform | blood_pass::MissingBloodUniform
+
+// The binding of vendor/gl has glFenceSync never give a null pointer, which is what it gives when it fails.
+#link("pomar_glFenceSync") #alloc extern fn c_fence_sync(condition: u32, flags: u32) -> ?*u8
 
 // Multisampled offscreen scene framebuffer with HDR colour, G-buffer (normal/depth/part-id) and 24-bit depth.
 struct SceneTarget {
@@ -194,6 +218,7 @@ pub own struct Renderer {
     bleeding:        blood_pass::Pass,
     queries:         [GPU_LAG]u32,
     frame:           int,
+    gpu_name:        Str,                // the card and its driver, as the log says them
 }
 
 let GROUND_GRID_CELLS = 112
@@ -292,6 +317,8 @@ let GROUND_GRID_CELLS = 112
         #alloc #unsafe gl::gen_queries(#cast(i32, GPU_LAG), &mut queries[0])
         queries
     }
+    // asked now, as nothing is asked of a card that has stopped answering
+    let gpu_name = fmt(mut allocator, "${gl::string(mut allocator, gl::VERSION)} on ${gl::string(mut allocator, gl::RENDERER)}")
 
     // a style without shadows needs something to have on the unit, and no more
     let shadow_target = #alloc ShadowTarget.make(
@@ -338,6 +365,7 @@ let GROUND_GRID_CELLS = 112
         bleeding        = bleeding,
         queries         = queries,
         frame           = 0,
+        gpu_name        = gpu_name,
     )
 }
 
@@ -441,8 +469,69 @@ pub fn upload_blood(r: *Renderer, thrown: *mut blood::Blood) {
 // The card's time of the frame drawn GPU_LAG frames before the next one, holding the processor until the card has
 // done that frame, or none while there is none so old. Call it before each draw, which reuses its query: the wait is
 // also what keeps the processor from running ahead of the card, offscreen as in a window.
-pub fn await_earlier_frame(r: *Renderer) -> ?u64 {
-    return if r.frame >= GPU_LAG then some(gpu_nanos(r.queries[r.frame % GPU_LAG])) else none
+pub fn await_earlier_frame(r: *Renderer) -> ?u64 | GpuLost {
+    if r.frame < GPU_LAG then return none
+    let nanos = r.frame_nanos(r.frame % GPU_LAG, "the time of an earlier frame") orelse return
+    return some(nanos)
+}
+
+// Waits until the card has done all that was drawn, which `awaited` names. The caller owes a frame drawn since the
+// renderer was opened or drained.
+pub #alloc fn await_drawn(r: *Renderer, awaited: Str) -> Nothing | GpuLost {
+    // what is drawn after a frame's query has ended, only a fence stands behind
+    let fence = #alloc #unsafe c_fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0)
+    await_behind(r.gpu_name, r.queries[(r.frame - 1) % GPU_LAG], fence, awaited) orelse return
+}
+
+// Waits for `query` and for all that stands before `fence`, which is none where GL could not make it.
+fn await_behind(gpu: Str, query: u32, fence: ?*u8, awaited: Str) -> Nothing | GpuLost {
+    let made = fence orelse return FenceFailed(gpu = gpu, awaited = awaited, failed = "making it")
+    await_card(gpu, query, some(made), awaited) orelse return
+    #unsafe gl::delete_sync(made)
+}
+
+// The card's time of the frame whose query stands at `slot`, once the card has written it.
+fn frame_nanos(r: *Renderer, slot: int, awaited: Str) -> u64 | GpuLost {
+    await_card(r.gpu_name, r.queries[slot], none, awaited) orelse return
+    return gpu_nanos(r.queries[slot])
+}
+
+fn await_card(gpu: Str, query: u32, fence: ?*u8, awaited: Str) -> Nothing | GpuLost {
+    let came = Wait.for_card(query, fence, SILENT_S)
+    if came == Wait.Silent then return GpuSilent(gpu = gpu, awaited = awaited, waited_s = int(SILENT_S))
+    if came == Wait.FenceFailed then return FenceFailed(gpu = gpu, awaited = awaited, failed = "waiting for it")
+}
+
+// What a wait for the card came to.
+enum Wait {
+    Done,
+    Silent,
+    FenceFailed,
+}
+
+// Waits `limit_s` at most for the card to have written `query`, and done all that stands before `fence` if one is given. It
+// is asked and slept by, and never waited for in a call of its driver: a driver may count a frame's work as done and never
+// write its query, whose read then waits without end, and NVIDIA's keeps a core busy as long as it waits for a fence.
+fn Wait.for_card(query: u32, fence: ?*u8, limit_s: f64) -> Wait {
+    let mut counted_s = 0.0
+    loop {
+        let looked = time::Instant.now()
+        let mut written: u32 = 0
+        #unsafe gl::get_query_objectuiv(query, gl::QUERY_RESULT_AVAILABLE, &mut written)
+        let passed = if let made = fence {
+            let state = #unsafe gl::client_wait_sync(made, gl::SYNC_FLUSH_COMMANDS_BIT, 0)
+            let done  = state == gl::ALREADY_SIGNALED or state == gl::CONDITION_SATISFIED
+            if not done and state != gl::TIMEOUT_EXPIRED then return Wait.FenceFailed
+            done
+        } else {
+            true
+        }
+        if written != 0 and passed then return Wait.Done
+        // before the nap, so that a card that answers during the last one is looked at again
+        if counted_s >= limit_s then return Wait.Silent
+        #unsafe sdl3::delay_ns(NAP_NS)
+        set counted_s += min(looked.elapsed().secs(), LOOK_COUNTS_S)
+    }
 }
 
 // Draws shadows, ground, the blocks of `scene`, which `upload` was given, the blood of `bled` if it is to show, the sky,
@@ -627,11 +716,12 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
 }
 
 // The GPU times of the frames drawn but not yet read, oldest first, waiting for the GPU to finish them.
-pub fn drain(r: *mut Renderer, allocator: *mut mem::Allocator) -> Array[u64] {
+pub fn drain(r: *mut Renderer, allocator: *mut mem::Allocator) -> Array[u64] | GpuLost {
     let pending = min(r.frame, GPU_LAG)
     let mut out = Array[u64].with_cap(mut allocator, pending)
     for back in 0..pending {
-        mut out.push(mut allocator, gpu_nanos(r.queries[(r.frame - pending + back) % GPU_LAG]))
+        let nanos = r.frame_nanos((r.frame - pending + back) % GPU_LAG, "the time of one of the last frames") orelse return
+        mut out.push(mut allocator, nanos)
     }
     set r.frame = 0
     return out
