@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -26,10 +26,12 @@ Out: the side he passes on (D-A3VI6XUEU5STYCN4, D-Z5JS3HE4K5N6NNCZ); the blows o
 - Promoted from B-D35YXS2IMKODC7VR. The unit before it is U-44E6I6ZN3MVDYKWH (`dp dig`).
 
 ## Next
-The cause is found: the prediction rides on as if nobody were near, while the ride is pushed off every body it overlaps. A sonnet coder finishes the trial that pushes the rider in the prediction too (shelf, a-charge-strikes/: design.md, trial.diff, counts.txt, tool/). Then astra's review, all checks, and the landing, which need not wait for the turning horses: both diffs apply together.
-
-Whether the blow is aimed went to B-BRIHUNNZICLVVS7S (a-charge-strikes/aiming.diff and shots/): of a lancer the owner could not see it today, since he is not drawn turned to his foe.
+Nothing: landed, and it closes. Whether riders aim at where the foe will be went to U-EPT34YYX2FRTW4BM (shelf, a-charge-strikes/aiming.diff and shots/).
 
 ## Evidence
+- Landed on main as b1d30ff2 on 2027-01-02. The cause: the ride was foreseen without the push of other bodies. Counted and split by troop, foe and cause over 270 battles with horse (shelf, a-charge-strikes/: design.md, counts.txt), before and after: blows of a charge in the air through the rider's own ride 24.8 to 4.9 %, in the air for any cause 40.7 to 21.2 %, home in a charge 1.97 to 2.46 a rider a minute, all blows that hit 2.88 to 3.34. Over 90 unseen battles, as built (built/counts-unseen.txt): 19.1 to 3.8 %, 35.4 to 20.9 %, 2.42 to 2.82, 3.33 to 3.70.
+- One bound tripped as written, fewer rides round a flank that strike: 346 of 347 to 332 of 360. The 28 that do not are later outings that the battle's end cut off; all rides sent at the start strike. Unseen 135 of 135 both times. Lone bouts are the same to the byte.
+- check, check:traps (711), net:hash, save:resume and smoke (12 PASS) passed on 9d9bab93, and were read before the landing. Its digest at tick 3600 is that of 15cfbcb2, on which the unseen battles were counted. Cost: with 1,000 horsemen the 99th of a hundred ticks is unchanged, 0.95 ms. Astra's review is on the shelf, reviews/code-1.md; both findings are mended. Not watched on screen.
 
 ## Harvest
+- [x] decision: the ride is foreseen with the push of those near → D-ZYBNQHKIDS7DTTZZ
