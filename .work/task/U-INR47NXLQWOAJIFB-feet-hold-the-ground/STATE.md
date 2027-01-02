@@ -9,6 +9,8 @@ success_criteria:
   - A man who steps back is seen to step back, and one who turns on the spot is seen to step
   - Placing 5,000 soldiers takes no more than 0.2 ms longer at the median on rob1, and a body has no more blocks than now, or what the extra ones cost a weak card is said
   - The owner has seen men walk, fight and turn with it, and is content
+awaiting: owner
+awaiting_since: 2027-01-02
 ---
 
 # task/feet-hold-the-ground
@@ -37,8 +39,15 @@ Whoever looks at walking men up close sees three things. Under 0.7 m/s the feet 
 - Measured in U-P7FA2GQGFM5AUHLE (2026-12-30): forwards and backwards legs are the same in all 36 walking bodies on foot. The branch `steps-back-again` (`7aa1b010`) has legs that go backwards (`gait::walked`), of use only with a lifted foot.
 
 ## Next
-A designer measures how far feet slide today, tries a walk whose feet hold, and films it beside today's. What it looks like goes to the owner on a sheet before a coder builds it.
+Hold: The owner says on drive-calls/2027-01-02-feet, questions walk and in-step, how men on foot walk
+
+The sheet is http://10.11.1.21:8765/_/s/nmw65kb64d . A walk whose feet hold is tried and filmed; its design, its diff on db859e2c and its tools are on the shelf, feet-hold-the-ground/. With `walk` new a coder builds it after the design's last section, and looks at three things the trial left open: weapons meet shields though the body now sinks and rises differently, a man crossing the distance where the walk changes, and boots that jump when a man whirls round. With `today` the unit is scrapped. With `in-step` together a clip of that comes first.
 
 ## Evidence
+Of the trial, by its designer, on db859e2c:
+- At a steady pace of 0.1 to 1.8 m/s, every way, a bearing foot slides 0 cm a step by the rule in Python, not in the client, where today it slides 7 to 105 cm. In three battles 0.3 to 1.1 % of steps slide over 5 cm.
+- 12 of 12 blind strips of 0.3 s tell forwards from back; 7 of 12 stills do, which is no better than a guess.
+- Placing 5,000 on rob1: 1.24 ms against 1.25 as the tiers are in play; 3.05 against 2.86 with every man near, where runs of one build spread by 0.32. No more blocks.
+- Its own bound on a boot's move in a frame, 10 cm, is missed: 11.8 cm at most, 34 in a million over 10.
 
 ## Harvest
