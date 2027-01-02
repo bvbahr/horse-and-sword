@@ -33,12 +33,14 @@ Out: how hard a horse starts, brakes and gallops; what a push does to a body's p
 Promoted from backlog: B-XGUWLXETLGSMFNRN Player horse stand follow-ups: RTT pre_halted assertion and post-stand body_turns_mps snap, and the line on a pushed horse in B-6MMXGWCM22E2MNNM.
 
 ## Next
-Built on the branch, with the nose first for the player's horse too. Astra's review (shelf, a-horse-turns-in-time/reviews/code-1.md) has six findings that are all to be mended, three of them medium: the own guard can be drawn on the wrong side when the rider looks straight behind, the rider can snap across the saddle as a blow ends, and the two forecasts of a mounted blow still ride as horses no longer do. The one fix round waits for U-5DMZRQ2MVQD7GUZA to land, since both change `predict_charge_hit`. Then the counts anew, a look at the fixes, all checks and a Windows run.
+Built on the branch, with the nose first for the player's horse too, and the six findings of astra's review are mended (shelf, a-horse-turns-in-time/reviews/code-1.md). The look at the mends (code-2.md) settles three of them and leaves three small rests: a rider who can still cross the saddle as a blow ends, but only where blows land by touch, which the game has off; his guard on the other side for one frame when the host corrects the horse right behind him; and a least turning rate that suits 30 ticks a second and not 60. The same coder mends them when one of the two places is free. Then all checks and a Windows run on that head.
 
-Whether the player's horse is to set off nose first is asked on the shelf's drive-calls/2027-01-02-own-horse, question `sets-off`; it lands when the owner has answered.
+Whether the player's horse is to set off nose first is asked on the shelf's drive-calls/2027-01-02-own-horse, question `sets-off`; it lands when the owner has answered. Then D-E22YCOJGAHQXU3YE gets its successor.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Over 270 battles on `d3203b5c`, against main at `9d9bab93`: most turned in a step 10.0 degrees (180 before); hits 3.433 a rider-minute (3.455), blows begun 5.833 (5.938); a run until its blow 1.025 s (1.020); rides at a flank that strike 98.5 % (96.1); blows of a charge in the air 20.9 % (21.2). Runs with a blow fell from 60.8 to 58.1 %.
+- What the forecast that turns costs, 11 pairs of the large battle: its worst tick 4.21 to 4.56 ms at the median, of 8 ms.
+- All checks passed on `d3203b5c`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
