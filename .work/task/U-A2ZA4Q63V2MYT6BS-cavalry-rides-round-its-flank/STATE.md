@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -41,15 +41,16 @@ Cavalry sent round a flank turns back to a foe it has just left, with nothing ch
 
 
 ## Next
-A coder builds the designer's trial: riders under way ask of an ally beside them only whether their way leaves him. The cause in all six rides called back was that ally, who turned with the line by some decimetres. Then a review, the echelon's landing, main merged in, the checks.
+Landed; close.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+Landed on main as 10345e06. Design, tool, counts and reviews are on the shelf, companies-keep-their-foe/cavalry/ and companies-keep-their-foe/reviews/cavalry-1.md, cavalry-2.md.
+
+- Horse goes back for nothing to a foe it left 0 times over the 405 battles, 8 times before.
+- It strikes as often: 256 rides struck in the 180 battles with a ride, 254 before; 250 on unseen seeds, 248 before.
+- On 897a323a: check, check:traps (707), net:hash, save:resume and smoke (12 PASS).
+- The verification's medium, an ally who crosses only the riders' outer files, is dismissed after a trial: asking for their whole breadth leaves them among an ally as long (267 s for 266 over 180 battles) and changes their way 198 times for nothing.
+- Not looked at on screen.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: what of an ally beside riders ends their way: D-X3233USY3EP6MM5H
