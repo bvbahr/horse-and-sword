@@ -30,7 +30,9 @@ Out: when the commander chooses a breakthrough, whether it wins by it, the other
 B-UCIJZQHP4LXYTGBJ, found 2027-01-02 by the design of U-ETO5IHQAAX74ARWG. The tool that counts missions is on the shelf, companies-keep-their-foe/missions/.
 
 ## Next
-A designer finds the smallest rule that keeps an echelon on its way, and tries it. The branch starts from `a-reserve-keeps-its-mission`, which changes the same file and lands first.
+A coder builds the mend that was tried (design, trial and counts on the shelf, companies-keep-their-foe/echelon/). The echelon waits behind the spearhead's shoulder and not behind its back, so that its way is straight ahead; the way it was given holds until it is walked; only a healthy foe in the gap calls it back; if its foe falls on the way, which is what opens the gap, it goes on to the next. In the trial 40 of 45 pass the spearhead's front, where none did.
+
+Taken by the lead: the reserve is then away for about a minute, and pressed companies wait longer for help (2,601 s over 45 battles, 204 s before). That is the price of a breakthrough that is carried out, and no balance is owed.
 
 ## Evidence
 
