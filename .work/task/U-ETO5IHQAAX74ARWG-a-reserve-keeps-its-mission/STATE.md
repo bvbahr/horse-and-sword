@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -27,10 +27,17 @@ Out: whom a company faces under one mission (U-IIMJGVOVUJ2Q2XNN has done that), 
 B-7DDI554KGZHXLC3G, found 2027-01-01 by U-IIMJGVOVUJ2Q2XNN. The tool that counts turns and its figures are on the shelf, companies-keep-their-foe/.
 
 ## Next
-A coder builds and tests the mend that was tried. A reserve was sent when its ally's distress rose above 0 and let go when it was back at 0, on a number that jumps with every company that crosses a 50 m line. Now help ends with the ally's fight, a helper whose ally holds without it can go straight to another, and a company that is already closing on a foe is not sent to screen.
-
-Taken by the lead: of 1,113 companies pressed with and without the mend 119 get help sooner and 20 later, all in `tactical_flank`, at worst 75 s where it was 17 s. Each time the reserve was with another ally, where today's code would have kept it too. The echelon still swings, from a cause of its own, and is a backlog item.
+Done: on main as `f95b39bb`.
 
 ## Evidence
+On `5a243ef9`, whose code is main's, against main before it, 405 battles (counts and tool on the shelf, companies-keep-their-foe/missions/):
+- Reserves turn back to a foe they just left for nothing once, 21 times before. Of 280 short missions of reserves and echelon that ended for nothing 135 are left: most are a helper sent on to an ally who is pressed from one who holds without it, 20 a company that goes at the foe it screened against, and about 27 the echelon's, which is U-3GA2RN6YYZXIKPLZ.
+- Of 1,057 companies pressed before and after, 71 get help sooner, 17 later, all in `tactical_flank`: by 1 to 18 s, and one never, where it took 38 s. Companies pressed at all: 1,178 before, 1,080 now; of them never helped 233 and 149.
+- Cavalry turns back for nothing 11 times, 8 before: B-22X7GJV3J34IQMEZ.
+- check, check:traps (707), net:hash, save:resume pass; smoke 12 PASS. Smoke ran green only after the landing: its first run failed for a linker another project had put on the host's path, and the lead landed without having read that.
+- Two reviews by astra (reserve-r1.md, reserve-r2.md on the shelf): three findings mended, the second look says "land it".
 
 ## Harvest
+- [x] decision: D-D4FNKLDNFMNMBF6E
+- [x] backlog: B-22X7GJV3J34IQMEZ
+- [x] process: results of a check are read before the landing, in a command of its own; the drive's script now says at its end whether all passed
