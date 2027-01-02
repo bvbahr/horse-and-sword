@@ -41,7 +41,7 @@ Cavalry sent round a flank turns back to a foe it has just left, with nothing ch
 
 
 ## Next
-A designer finds the cause and tries the mend; a coder builds it after that.
+A coder builds the designer's trial: riders under way ask of an ally beside them only whether their way leaves him. The cause in all six rides called back was that ally, who turned with the line by some decimetres. Then a review, the echelon's landing, main merged in, the checks.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
