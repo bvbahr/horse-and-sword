@@ -10,6 +10,8 @@ success_criteria:
   - The place where a blow meets a guard or a body is the place where it is drawn (L-UJFFQI3NRMDSAH6M)
   - The owner has chosen, from clips and figures, how the lancer turns and whether riders aim ahead
   - check, check:traps, net:hash, save:resume and smoke pass, and a Windows run
+awaiting: owner
+awaiting_since: 2027-01-02
 ---
 
 # task/a-lancer-turns-to-the-foe-he-strikes
@@ -29,8 +31,17 @@ Out: other blows for the lance, or a couched one (B-3G3MYWJ3FFC35SHS); how fast 
 - Promoted from B-BRIHUNNZICLVVS7S.
 
 ## Next
-An opus designer counts where lancers strike, tries how the lancer turns and films it. Then a sheet to the owner, with the aiming.
+Hold: The owner chooses on drive-calls/2027-01-02-lancers how a lancer strikes to the side (`turns`) and whether riders aim ahead (`aims-ahead`).
+
+The sheet is on the shelf, drive-calls/2027-01-02-lancers/lancers.ask.json. The design, the trial's diffs, the tools and pictures are there too, a-lancer-turns/; the trial also lies uncommitted in the worktree.
+
+- `turns`: a sonnet coder builds it after design.md, "What a coder must still do", once U-5WNCSXKY25VACZK4 has landed. Before it lands nothing may go through the horse that does not today; if that changes how he looks, the owner is shown it again. Of the 97 tests the trial fails, most come from the low thrust (2.4 cm too long) and from two stale test copies of poses.json.
+- `aims-ahead` with `yes`: aiming-on-the-trial.diff goes in with it. It may set only the way of the blow, not the look: an older form made riders jerk by 27 to 30 degrees for one tick. Count the 90 battles anew.
+- `today`: scrap with a decision record.
+- If blows come to land by touch (U-MXSDZ3K3MW5UVCQC), count again: in 16 battles 14.2 % of the lancers' blows went home before and 12.3 % after.
 
 ## Evidence
+- Counted over 270 battles on main: 54 % of the lancers' blows that reach somebody are drawn with more than 40 cm of air between the lance and the man (49 % in a charge). With the turning horses alone 52 %, so they do not cure it.
+- The trial over 24 battles: 14.5 %, with the turning horses 8 % (1 % in a charge, 21 % outside). The poses alone change no battle; with the eyes kept on the man and the turning horses the blows that reach somebody go from 77,642 to 77,626 and those on a guard from 10,543 to 10,586.
 
 ## Harvest
