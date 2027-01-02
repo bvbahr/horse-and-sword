@@ -26,12 +26,14 @@ Out: how hard a horse starts, brakes and gallops; what a push does to a body's p
 - A player's horse whose player holds no key is never turned by its velocity (D-E22YCOJGAHQXU3YE). The computer's riders have no such rule: a push turns their horses.
 - The host and the client's prediction step the same function and have to stay the same to the bit. The heading is saved, is on the wire and turns the arcs of the rider's blows and guard.
 - How a player's horse feels is the owner's: the bound stays above what a player rides on purpose, and what is left to taste goes on a sheet.
+- The design, its trial, counts and tools are on the shelf, a-horse-turns-in-time/. Most turns in one step come from setting off, nearly as many from pushes. The design is one rule for every horse: a bound of 300 degrees a second, and until a horse is under way it goes only where its nose points and no push turns it. It takes the place of D-E22YCOJGAHQXU3YE, which needs a successor when this lands.
+- One bound of the design holds only in part: riders have their foe outside their arc for a quarter less of the time, but spells of 2 s are up from 1.3 to 2.9 per 100 minutes. Blows that hit do not fall, so it is taken.
 
 ### Origin
 Promoted from backlog: B-XGUWLXETLGSMFNRN Player horse stand follow-ups: RTT pre_halted assertion and post-stand body_turns_mps snap, and the line on a pushed horse in B-6MMXGWCM22E2MNNM.
 
 ## Next
-A designer counts how often and when horses face about, and tries a mend; a coder builds it after that.
+A sonnet coder builds the trial on today's main, with the nose first for the player's horse too. Whether the player's horse is to set off so is asked on the shelf's drive-calls/2027-01-02-own-horse, question `sets-off`. Astra reviews the code, then all checks and a Windows run; it lands when the owner has answered.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
