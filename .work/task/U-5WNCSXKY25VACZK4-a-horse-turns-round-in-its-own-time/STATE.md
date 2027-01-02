@@ -33,7 +33,9 @@ Out: how hard a horse starts, brakes and gallops; what a push does to a body's p
 Promoted from backlog: B-XGUWLXETLGSMFNRN Player horse stand follow-ups: RTT pre_halted assertion and post-stand body_turns_mps snap, and the line on a pushed horse in B-6MMXGWCM22E2MNNM.
 
 ## Next
-A sonnet coder builds the trial on today's main, with the nose first for the player's horse too. Whether the player's horse is to set off so is asked on the shelf's drive-calls/2027-01-02-own-horse, question `sets-off`. Astra reviews the code, then all checks and a Windows run; it lands when the owner has answered.
+Built on the branch, with the nose first for the player's horse too. Astra's review (shelf, a-horse-turns-in-time/reviews/code-1.md) has six findings that are all to be mended, three of them medium: the own guard can be drawn on the wrong side when the rider looks straight behind, the rider can snap across the saddle as a blow ends, and the two forecasts of a mounted blow still ride as horses no longer do. The one fix round waits for U-5DMZRQ2MVQD7GUZA to land, since both change `predict_charge_hit`. Then the counts anew, a look at the fixes, all checks and a Windows run.
+
+Whether the player's horse is to set off nose first is asked on the shelf's drive-calls/2027-01-02-own-horse, question `sets-off`; it lands when the owner has answered.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
