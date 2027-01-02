@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -40,15 +40,17 @@ A rider could also take the sword's side whenever he sets out and not only where
 
 
 ## Next
-A coder measures three ways beside each other, as now, without the rule, and with the comrades carried on to the time he gets there, and builds the one the criteria name.
+Done: on main as `7c6cc9ee`, without the rule.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+Bounds written before the counts, tool and raw runs on the shelf, spears-and-horses/room-beside/. Differences are without the rule less with it, a rider a minute, ± one standard error.
+- 512 staged charges: blows home 6.88, −0.020 ± 0.029; falls 0.478, +0.001 ± 0.004; stopped by a comrade 1.35, +0.007 ± 0.017. A tenth fewer blows would have shown: two standard errors are 0.8 %.
+- 48 battles with a sword for every horseman: blows home 2.51, +0.031 ± 0.012; falls +0.002 ± 0.003. 48 as the content stands: −0.10 ± 0.12 and −0.02 ± 0.07.
+- Against a foe at the field's edge 1.2 % fewer blows home, 2.3 standard errors on fresh seeds and 3.1 with the first ones added; the bound, 3 on the fresh ones, was not crossed. Taken by the lead, since keeping the look at the edge did not cure it.
+- Comrades carried on to the time he arrives: no better at blows or falls, fewer stops only where riders met riders, and not in whole battles.
+- On `521c79bb`, whose code is main's: check, check:traps (705), net:hash, save:resume pass, smoke 12 PASS.
+- astra's review (spears-and-horses/reviews/room-beside-1.md): land it, nothing above low. That a rider may press against a comrade for long was not counted by itself; a rider who does so strikes nobody, and the blows home are as many.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: D-Z5JS3HE4K5N6NNCZ
+- [x] backlog: none. The sword's side for a man already to one side is settled by the owner's word of 2026-12-30
