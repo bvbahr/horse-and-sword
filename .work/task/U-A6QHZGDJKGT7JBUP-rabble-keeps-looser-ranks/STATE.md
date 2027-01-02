@@ -10,6 +10,8 @@ success_criteria:
   - 'Rabble still fight as a company: they close, reach the foe and hold their front as on main, within what the design says'
   - check, check:traps, net:hash, save:resume and smoke pass
   - The owner has seen it beside trained troops and said that it stays
+awaiting: owner
+awaiting_since: 2027-01-02
 ---
 
 # task/rabble-keeps-looser-ranks
@@ -31,8 +33,17 @@ Out: morale, discipline and skill in the fight; how trained troops stand; horsem
 Promoted from backlog: B-BWYM6DQX2K57FOVC The rabble keeps a less even formation than trained troops. The owner on drive-calls/2026-12-23b-gear-and-tiers (question rabble, 2026-12-23): "we will make it so that the rabble's formation is less uniform at some point too".
 
 ## Next
-A designer tries it and films it beside retainers, then the owner judges the look on a sheet. A coder builds it after that.
+Hold: How uneven the ranks are to be is the owner's: sheet drive-calls/2027-01-02-rabble, question `ranks` (looser, more-uneven, today)
+
+With `looser` a coder builds the trial as product code; with `more-uneven` a clip close by and the fights at that strength come first; with `today` the unit is scrapped.
+
+What the coder gets: the design and its `trial.diff`, both on the shelf under `rabble-ranks/`, and these points from the review of the sheet, beside what the design leaves to them:
+- A company that reshapes where it stands, or is sent by a tap, may get places beyond the field's edge where the grid had none. The trial minds the edge only at the start and for a dragged order.
+- The room between men goes by the body of the troop's first set. A fighter with a set of his own and another body is not reckoned with.
+- The cost of a tick was not settled by timing (main against itself varied by 2 %); it is to be counted on a battle that has rabble in it.
 
 ## Evidence
+- The trial (uncommitted in the worktree, on the shelf as `rabble-ranks/trial.diff`) at 0.6 and 0.05 of the spacing: places never nearer than 0.903 m, march, wheel and reshape at most 5 % longer, closing up 1 to 5 % longer on average and just under 10 % at worst; trained troops have main's digests, one thread and four agree, `save:resume` passes. 706 of 707 core tests pass, the other lacks the new keys in its sample; client and bench tests were not run.
+- The look, seen by the lead in the stills and the clip: plain close by, hard to see from the command camera at its normal height.
 
 ## Harvest

@@ -2885,6 +2885,22 @@ fn compute_reinforce_order(commander: *mut Commander, w: *world::World, frame: *
     }
 }
 
+// Whether a straight walk keeps `inflate` metres off `box`, or, started closer than that, only ever leaves it.
+fn walk_clears_box(start_x: f32, start_y: f32, end_x: f32, end_y: f32, box: *geometry::OccupiedBox, inflate: f32) -> bool {
+    let start_dist = geometry::point_box_distance(start_x, start_y, box)
+    if start_dist > inflate {
+        return geometry::segment_clears_box(start_x, start_y, end_x, end_y, box, inflate)
+    }
+    return start_dist > 0.5 and
+        geometry::point_box_distance(end_x, end_y, box) > inflate and
+        geometry::segment_clears_box(start_x, start_y, end_x, end_y, box, max(start_dist - 0.25, 0.0))
+}
+
+// How wide of a body a breakthrough echelon's way has to pass, for `ech_sweep_hw` of its own to either side.
+fn breakthrough_way_clearance(ech_sweep_hw: f32, exec: *content::AiExecution) -> f32 {
+    return ech_sweep_hw + 0.5 * min(exec.line_neighbor_gap_m, exec.breakthrough_lane_clear_m)
+}
+
 // Swept OBB clearance check for breakthrough staging and exploitation segments against every live formation except
 // `ech_idx` and `target_enemy`, substituting `prosp_spear_box` for `spear_idx` so rear-depth expansion during
 // deepening is never clipped.
@@ -2905,40 +2921,100 @@ fn breakthrough_segment_clear(
         if other == ech_idx or other == target_enemy or commander.snap_alive[other] == 0 {
             continue
         }
-        let box        = if other == spear_idx then prosp_spear_box else &commander.body_boxes[other]
-        let start_dist = geometry::point_box_distance(start_x, start_y, box)
-        if start_dist > inflate {
-            if not geometry::segment_clears_box(start_x, start_y, end_x, end_y, box, inflate) {
-                return false
-            }
-        } else {
-            let end_dist = geometry::point_box_distance(end_x, end_y, box)
-            if end_dist <= inflate or start_dist <= 0.5 {
-                return false
-            }
-            if not geometry::segment_clears_box(start_x, start_y, end_x, end_y, box, max(start_dist - 0.25, 0.0)) {
-                return false
-            }
+        let box = if other == spear_idx then prosp_spear_box else &commander.body_boxes[other]
+        if not walk_clears_box(start_x, start_y, end_x, end_y, box, inflate) {
+            return false
         }
     }
     return true
 }
 
-struct ShoulderChoice {
-    ok:        bool,
-    start_leg: FlankLeg,
-    stage_x:   f32,
-    stage_y:   f32,
+// Whether a foe still has the men to hold a gap, as the persona judges it.
+fn holds_a_gap(commander: *Commander, w: *world::World, foe_idx: int, intent: *ai_plan::PlanIntent) -> bool {
+    return f32(commander.snap_alive[foe_idx]) / f32(max(w.formations[foe_idx].member_count, 1)) > intent.breakthrough_exploit_alive
+}
+
+// Whether a foe fit to fight stands on what an echelon has still to walk. Neither the battle's axis nor the spearhead is
+// in this: the echelon turns the one by walking, and the other moves in its fight.
+fn way_barred(
+    commander:    *Commander,
+    w:            *world::World,
+    side_idx:     int,
+    form_idx:     int,
+    target_enemy: int,
+    clearance:    f32,
+    intent:       *ai_plan::PlanIntent,
+) -> bool {
+    let form = &w.formations[form_idx]
+    let plan = &commander.plans[form_idx]
+    for foe_idx in 0..w.formations.len() {
+        if w.formations[foe_idx].side == side_idx or commander.snap_alive[foe_idx] == 0 or foe_idx == target_enemy {
+            continue
+        }
+        if commander.capabilities[foe_idx] != ai_assess::Capability.Line or not holds_a_gap(commander, w, foe_idx, intent) {
+            continue
+        }
+        // One nearer than that already is beside the echelon, and bars the way only by standing right on it: measured from
+        // how near he is now, a shuffle of some decimetres would end the order.
+        let box  = &commander.body_boxes[foe_idx]
+        let keep = if geometry::point_box_distance(form.x, form.y, box) > clearance then clearance else 0.0
+        if not geometry::segment_clears_box(form.x, form.y, plan.stage_x, plan.stage_y, box, keep) {
+            return true
+        }
+    }
+    return false
+}
+
+// The way an echelon is given past its spearhead: straight past the front (`PassWing`), or out beside a shoulder first
+// (`ClearWing`) and from there to `second_leg_end`.
+struct BreakthroughWay {
+    leg:   FlankLeg,
+    stage: WorldPoint,   // where the first leg ends
 }
 
 struct BreakthroughLane {
-    closed:        bool,   // a foe fit to fight stands in it
-    target_enemy:  int,    // whom an echelon goes through it for, or -1
-    start_leg:     FlankLeg,
-    stage_x:       f32,
-    stage_y:       f32,
-    has_route:     bool,
+    target_enemy:  int,                // whom an echelon goes through it for, or -1
+    way:           ?BreakthroughWay,   // its way to him, if there is one now
     breach_signal: bool,
+}
+
+// How far past the spearhead's front a way ends: abreast of the engaged enemy's exposed flank.
+fn breakthrough_fwd_pad(ech_sweep_hw: f32, exec: *content::AiExecution) -> f32 {
+    return min(exec.reinforce_gap_m, max(exec.breakthrough_lane_clear_m * 2.0, 0.5 * ech_sweep_hw))
+}
+
+// Where the second leg of a way round a shoulder ends: straight on from its `corner` to past the spearhead's front. The
+// battle's axis has turned since the way was tried, so where that leg would now run through the spearhead it ends out
+// beside it instead.
+fn second_leg_end(
+    w:               *world::World,
+    frame:           *BattleFrame,
+    front_alg:       f32,
+    prosp_spear_box: *geometry::OccupiedBox,
+    corner:          WorldPoint,
+    ech_sweep_hw:    f32,
+    exec:            *content::AiExecution,
+) -> WorldPoint {
+    let corner_acr = (corner.x - frame.mid_x) * frame.right_x + (corner.y - frame.mid_y) * frame.right_y
+    let on         = frame_to_world(frame, front_alg + breakthrough_fwd_pad(ech_sweep_hw, exec), corner_acr)
+
+    let box    = prosp_spear_box
+    let margin = edge_margin_eff(w, exec)
+    if walk_clears_box(corner.x, corner.y, on.x, on.y, box, breakthrough_way_clearance(ech_sweep_hw, exec)) {
+        return clamp_anchor(w, margin, on.x, on.y)
+    }
+    let apart       = ech_sweep_hw + max(exec.line_neighbor_gap_m, exec.breakthrough_lane_clear_m) + 1.0
+    let along       = (on.x - box.x) * box.dir_x + (on.y - box.y) * box.dir_y
+    let on_across   = -(on.x - box.x) * box.dir_y + (on.y - box.y) * box.dir_x
+    let side_across = -(corner.x - box.x) * box.dir_y + (corner.y - box.y) * box.dir_x
+    let across      = if side_across >= 0.0 {
+        max(on_across, box.max_across + apart)
+    } else {
+        min(on_across, box.min_across - apart)
+    }
+    let end_x = box.x + box.dir_x * along - box.dir_y * across
+    let end_y = box.y + box.dir_y * along + box.dir_x * across
+    return clamp_anchor(w, margin, end_x, end_y)
 }
 
 // Where across the field an echelon waits behind its spearhead and passes it, on side `wing` (`-1` left, `+1` right).
@@ -2948,10 +3024,32 @@ fn shoulder_across(commander: *Commander, spear_idx: int, ech_sweep_hw: f32, win
     return commander.anchor_across[spear_idx] + f32(wing) * apart
 }
 
-// Evaluates a shoulder bypass around `spear_idx` on side `wing` (`-1` left, `+1` right). Tries a direct `PassWing`
-// segment first; when `ech_idx` sits directly behind `spear_idx`, falls back cleanly to a two-leg lateral-out then
-// forward-pass route (`ClearWing -> PassWing`) clearing `prosp_spear_box` and all other live bodies.
-fn try_breakthrough_shoulder(
+// Where a way past the front of `spear_idx` ends, `across` the field, if `ech_idx` has room to stand there.
+fn past_front(
+    commander: *Commander,
+    w:         *world::World,
+    frame:     *BattleFrame,
+    ech_idx:   int,
+    spear_idx: int,
+    across:    f32,
+    ech_foot:  Footprint,
+    exec:      *content::AiExecution,
+) -> ?WorldPoint {
+    let ech_sweep_hw = max(commander.foot_half_w[ech_idx], ech_foot.half_w)
+    let margin       = edge_margin_eff(w, exec)
+    // Level with the spearhead's front where going past it would leave the field.
+    for along in [commander.along_hi[spear_idx] + breakthrough_fwd_pad(ech_sweep_hw, exec), commander.along_hi[spear_idx]] {
+        let end = frame_to_world(frame, along, across)
+        if footprint_fits_on_field(w, margin, end.x, end.y, frame.fwd_x, frame.fwd_y, ech_foot.half_w, ech_foot.depth) {
+            return some(end)
+        }
+    }
+    return none
+}
+
+// The first way past a shoulder of `spear_idx` that `ech_idx` can walk, trying side `wing` (`-1` left, `+1` right) first:
+// straight past if that is clear, else out beside the shoulder at its own depth and forward from there, both legs tried.
+fn shoulder_way(
     commander:       *Commander,
     w:               *world::World,
     frame:           *BattleFrame,
@@ -2961,65 +3059,31 @@ fn try_breakthrough_shoulder(
     target_enemy:    int,
     wing:            int,
     ech_foot:        Footprint,
-    ech_sweep_hw:    f32,
     exec:            *content::AiExecution,
-    margin:          f32,
-) -> ShoulderChoice {
-    let invalid = ShoulderChoice(ok = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0)
-    if wing != -1 and wing != 1 {
-        return invalid
-    }
+) -> ?BreakthroughWay {
     let form         = &w.formations[ech_idx]
-    let ech_hw       = ech_foot.half_w
-    let ech_depth    = ech_foot.depth
-    let shoulder_acr = shoulder_across(commander, spear_idx, ech_sweep_hw, wing, exec)
-    let seg_inflate  = ech_sweep_hw + 0.5 * min(exec.line_neighbor_gap_m, exec.breakthrough_lane_clear_m)
-
-    // Place the shoulder pass point past the spearhead's front edge (abreast of the engaged enemy's exposed flank),
-    // falling back to `along_hi[spear]` only if the forward point would clip the far field edge.
-    let fwd_pad   = min(exec.reinforce_gap_m, max(exec.breakthrough_lane_clear_m * 2.0, 0.5 * ech_sweep_hw))
-    let fwd_pt    = frame_to_world(frame, commander.along_hi[spear_idx] + fwd_pad, shoulder_acr)
-    let flush_pt  = frame_to_world(frame, commander.along_hi[spear_idx], shoulder_acr)
-    let pass_cand = if footprint_fits_on_field(w, margin, fwd_pt.x, fwd_pt.y, frame.fwd_x, frame.fwd_y, ech_hw, ech_depth) {
-        some(fwd_pt)
-    } else if footprint_fits_on_field(w, margin, flush_pt.x, flush_pt.y, frame.fwd_x, frame.fwd_y, ech_hw, ech_depth) {
-        some(flush_pt)
-    } else {
-        none
+    let ech_sweep_hw = max(commander.foot_half_w[ech_idx], ech_foot.half_w)
+    let clearance    = breakthrough_way_clearance(ech_sweep_hw, exec)
+    let margin       = edge_margin_eff(w, exec)
+    for cand_wing in [wing, -wing] {
+        let across = shoulder_across(commander, spear_idx, ech_sweep_hw, cand_wing, exec)
+        let end    = past_front(commander, w, frame, ech_idx, spear_idx, across, ech_foot, exec) orelse continue
+        if breakthrough_segment_clear(commander, w, ech_idx, spear_idx, prosp_spear_box, target_enemy, form.x, form.y, end.x, end.y, clearance) {
+            return some(BreakthroughWay(leg = FlankLeg.PassWing, stage = end))
+        }
+        let corner     = frame_to_world(frame, commander.anchor_along[ech_idx], across)
+        let wing_dir_x = f32(cand_wing) * frame.right_x
+        let wing_dir_y = f32(cand_wing) * frame.right_y
+        if not footprint_fits_on_field(w, margin, corner.x, corner.y, wing_dir_x, wing_dir_y, ech_foot.half_w, ech_foot.depth) or
+            not footprint_fits_on_field(w, margin, corner.x, corner.y, frame.fwd_x, frame.fwd_y, ech_foot.half_w, ech_foot.depth) {
+            continue
+        }
+        if breakthrough_segment_clear(commander, w, ech_idx, spear_idx, prosp_spear_box, target_enemy, form.x, form.y, corner.x, corner.y, clearance) and
+            breakthrough_segment_clear(commander, w, ech_idx, spear_idx, prosp_spear_box, target_enemy, corner.x, corner.y, end.x, end.y, clearance) {
+            return some(BreakthroughWay(leg = FlankLeg.ClearWing, stage = corner))
+        }
     }
-    let pass_pt = pass_cand orelse return invalid
-
-    // 1. Direct `PassWing` when the straight line from `ech_idx` to `pass_pt` clears `prosp_spear_box` and all peers.
-    if breakthrough_segment_clear(commander, w, ech_idx, spear_idx, prosp_spear_box, target_enemy, form.x, form.y, pass_pt.x, pass_pt.y, seg_inflate) {
-        return ShoulderChoice(
-            ok        = true,
-            start_leg = FlankLeg.PassWing,
-            stage_x   = pass_pt.x,
-            stage_y   = pass_pt.y,
-        )
-    }
-
-    // 2. Two-leg `ClearWing -> PassWing`: step out laterally at `ech_idx`'s current depth to `shoulder_acr`, then
-    //    advance forward past `spear_idx`'s shoulder to `pass_pt`.
-    let clear_pt   = frame_to_world(frame, commander.anchor_along[ech_idx], shoulder_acr)
-    let wing_dir_x = f32(wing) * frame.right_x
-    let wing_dir_y = f32(wing) * frame.right_y
-    let clear_fits = footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, wing_dir_x, wing_dir_y, ech_hw, ech_depth) and
-        footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, frame.fwd_x, frame.fwd_y, ech_hw, ech_depth)
-    if not clear_fits {
-        return invalid
-    }
-    let leg1_ok = breakthrough_segment_clear(commander, w, ech_idx, spear_idx, prosp_spear_box, target_enemy, form.x, form.y, clear_pt.x, clear_pt.y, seg_inflate)
-    let leg2_ok = leg1_ok and breakthrough_segment_clear(commander, w, ech_idx, spear_idx, prosp_spear_box, target_enemy, clear_pt.x, clear_pt.y, pass_pt.x, pass_pt.y, seg_inflate)
-    if leg2_ok {
-        return ShoulderChoice(
-            ok        = true,
-            start_leg = FlankLeg.ClearWing,
-            stage_x   = clear_pt.x,
-            stage_y   = clear_pt.y,
-        )
-    }
-    return invalid
+    return none
 }
 
 // Directional target qualification for a `CenterBreakthrough` through an open centre (M1):
@@ -3064,9 +3128,9 @@ fn is_valid_open_gap_target(
     return in_reach and in_lat_band and (is_forward or is_line)
 }
 
-// Pure directional center-lane query for `CenterBreakthrough` (C3, H3, M1): says whether a foe fit to fight stands in the
-// center corridor ahead of `spear_idx` and, if none does, whom an echelon goes through it for and by which way, using
-// post-reshape echelon footprints and directional target qualification with verified congestion-free routing.
+// Pure directional center-lane query for `CenterBreakthrough` (C3, H3, M1): says whom an echelon goes through the centre
+// ahead of `spear_idx` for and by which way, using post-reshape echelon footprints and directional target qualification
+// with verified congestion-free routing. A foe fit to fight in the lane is whom it would be for, and no way to him.
 fn assess_breakthrough_lane(
     commander: *Commander,
     w:         *world::World,
@@ -3077,15 +3141,6 @@ fn assess_breakthrough_lane(
     exec:      *content::AiExecution,
     intent:    *ai_plan::PlanIntent,
 ) -> BreakthroughLane {
-    let empty = BreakthroughLane(
-        closed        = false,
-        target_enemy  = -1,
-        start_leg     = FlankLeg.ClearWing,
-        stage_x       = 0.0,
-        stage_y       = 0.0,
-        has_route     = false,
-        breach_signal = false,
-    )
     let form_count      = w.formations.len()
     let spear_acr       = commander.anchor_across[spear_idx]
     let spear_foot      = prospective_spearhead_footprint(commander, w, spear_idx, intent)
@@ -3093,15 +3148,12 @@ fn assess_breakthrough_lane(
     let spear_hw        = max(commander.foot_half_w[spear_idx], spear_foot.half_w)
     let ech_cols = resolved_columns_for(commander, w, ech_idx, -1, exec, intent, in_contact = false, max_half_w = none)
     let ech_foot        = prospective_footprint_for(commander, w, ech_idx, ech_cols)
-    let ech_hw          = ech_foot.half_w
-    let ech_depth       = ech_foot.depth
     let ech_sweep_hw    = max(commander.foot_half_w[ech_idx], ech_foot.half_w)
     let lane_hw         = max(spear_hw, ech_sweep_hw) + exec.breakthrough_lane_clear_m
     let lane_acr_lo     = spear_acr - lane_hw
     let lane_acr_hi     = spear_acr + lane_hw
     let lane_alg_lo     = commander.along_lo[spear_idx]
     let near_alg_hi     = commander.along_hi[spear_idx] + exec.breakthrough_lane_depth_m
-    let margin          = edge_margin_eff(w, exec)
 
     // Find opposing front-line along coordinate (using public authored_reserve truth, never enemy effective_reserve)
     // so an intact enemy center line further than `breakthrough_lane_depth_m` at battle opening is never misread
@@ -3149,9 +3201,8 @@ fn assess_breakthrough_lane(
             if not in_near_band and not in_front_band {
                 continue
             }
-            let dist      = body_clear_between(commander, spear_idx, foe_idx)
-            let foe_alive = f32(commander.snap_alive[foe_idx]) / f32(max(w.formations[foe_idx].member_count, 1))
-            if foe_alive > intent.breakthrough_exploit_alive {
+            let dist = body_clear_between(commander, spear_idx, foe_idx)
+            if holds_a_gap(commander, w, foe_idx, intent) {
                 if healthy_line < 0 or dist < healthy_line_d {
                     set healthy_line   = foe_idx
                     set healthy_line_d = dist
@@ -3173,54 +3224,26 @@ fn assess_breakthrough_lane(
     }
 
     if blocker_scan.healthy_block >= 0 {
-        return BreakthroughLane(
-            closed        = true,
-            target_enemy  = -1,
-            start_leg     = FlankLeg.ClearWing,
-            stage_x       = 0.0,
-            stage_y       = 0.0,
-            has_route     = false,
-            breach_signal = false,
-        )
+        return BreakthroughLane(target_enemy = blocker_scan.healthy_block, way = none, breach_signal = false)
     }
 
     if blocker_scan.blocker >= 0 {
         let blocker            = blocker_scan.blocker
         let engaged_with_spear = spear_in_contact and (blocker_scan.dist <= spear_contact_clear or w.formations[spear_idx].focus_enemy == blocker)
-        if engaged_with_spear {
+        let way                = if engaged_with_spear {
             let pref_wing = if commander.anchor_across[ech_idx] > spear_acr then 1 else -1
-            for cand_wing in [pref_wing, -pref_wing] {
-                let shoulder = try_breakthrough_shoulder(commander, w, frame, ech_idx, spear_idx, &prosp_spear_box, blocker, cand_wing, ech_foot, ech_sweep_hw, exec, margin)
-                if shoulder.ok {
-                    return BreakthroughLane(
-                        closed        = false,
-                        target_enemy  = blocker,
-                        start_leg     = shoulder.start_leg,
-                        stage_x       = shoulder.stage_x,
-                        stage_y       = shoulder.stage_y,
-                        has_route     = true,
-                        breach_signal = blocker_scan.breach_signal,
-                    )
-                }
-            }
+            shoulder_way(commander, w, frame, ech_idx, spear_idx, &prosp_spear_box, blocker, pref_wing, ech_foot, exec)
+        } else {
+            none
         }
-        return BreakthroughLane(
-            closed        = false,
-            target_enemy  = blocker,
-            start_leg     = FlankLeg.ClearWing,
-            stage_x       = 0.0,
-            stage_y       = 0.0,
-            has_route     = false,
-            breach_signal = blocker_scan.breach_signal,
-        )
+        return BreakthroughLane(target_enemy = blocker, way = way, breach_signal = blocker_scan.breach_signal)
     }
 
     // Zero enemy `Capability.Line` blockers occupy the center corridor: select the closest directionally qualified
     // forward/rear-line or inner-flank exploitation target beyond the breach anchor (M1).
     let breach_active    = commander.side_plans[side_idx].breach_ticks > 0 or blocker_scan.breach_signal
     let spear_penetrated = enemy_front_scan.found and (commander.along_hi[spear_idx] >= enemy_front_scan.min_along)
-    let fwd_pad          = min(exec.reinforce_gap_m, max(exec.breakthrough_lane_clear_m * 2.0, 0.5 * ech_sweep_hw))
-    let breach_ref       = frame_to_world(frame, commander.along_hi[spear_idx] + fwd_pad, spear_acr)
+    let breach_ref       = frame_to_world(frame, commander.along_hi[spear_idx] + breakthrough_fwd_pad(ech_sweep_hw, exec), spear_acr)
     let exploit_foe      = {
         let mut best_foe       = -1
         let mut best_dist: f32 = 0.0
@@ -3238,81 +3261,45 @@ fn assess_breakthrough_lane(
         best_foe
     }
     if exploit_foe < 0 {
-        return empty
+        return BreakthroughLane(target_enemy = -1, way = none, breach_signal = false)
     }
 
-    // 1. Direct gap path when `ech_idx` already has an unobstructed straight line past `prosp_spear_box`.
-    let form        = &w.formations[ech_idx]
-    let seg_inflate = ech_sweep_hw + 0.5 * min(exec.line_neighbor_gap_m, exec.breakthrough_lane_clear_m)
-    let direct_fwd  = frame_to_world(frame, commander.along_hi[spear_idx] + fwd_pad, commander.anchor_across[ech_idx])
-    let direct_flsh = frame_to_world(frame, commander.along_hi[spear_idx], commander.anchor_across[ech_idx])
-    let direct_cand = if footprint_fits_on_field(w, margin, direct_fwd.x, direct_fwd.y, frame.fwd_x, frame.fwd_y, ech_hw, ech_depth) {
-        some(direct_fwd)
-    } else if footprint_fits_on_field(w, margin, direct_flsh.x, direct_flsh.y, frame.fwd_x, frame.fwd_y, ech_hw, ech_depth) {
-        some(direct_flsh)
-    } else {
-        none
-    }
-    if let breach_pt = direct_cand {
-        if breakthrough_segment_clear(commander, w, ech_idx, spear_idx, &prosp_spear_box, exploit_foe, form.x, form.y, breach_pt.x, breach_pt.y, seg_inflate) {
-            return BreakthroughLane(
-                closed        = false,
-                target_enemy  = exploit_foe,
-                start_leg     = FlankLeg.PassWing,
-                stage_x       = breach_pt.x,
-                stage_y       = breach_pt.y,
-                has_route     = true,
-                breach_signal = blocker_scan.breach_signal,
-            )
+    // Straight ahead from where it stands, or else past a shoulder, the foe's side first.
+    let form      = &w.formations[ech_idx]
+    let clearance = breakthrough_way_clearance(ech_sweep_hw, exec)
+    let mut ahead = past_front(commander, w, frame, ech_idx, spear_idx, commander.anchor_across[ech_idx], ech_foot, exec)
+    if let end = ahead {
+        if not breakthrough_segment_clear(commander, w, ech_idx, spear_idx, &prosp_spear_box, exploit_foe, form.x, form.y, end.x, end.y, clearance) {
+            set ahead = none
         }
     }
-
-    // 2. Shoulder bypass around `prosp_spear_box` into the open breach.
-    let pref_wing = if abs(commander.anchor_across[exploit_foe] - spear_acr) > 0.5 {
-        if commander.anchor_across[exploit_foe] > spear_acr then 1 else -1
-    } else if commander.anchor_across[ech_idx] > spear_acr {
-        1
+    let way = if let end = ahead {
+        some(BreakthroughWay(leg = FlankLeg.PassWing, stage = end))
     } else {
-        -1
-    }
-    for cand_wing in [pref_wing, -pref_wing] {
-        let shoulder = try_breakthrough_shoulder(commander, w, frame, ech_idx, spear_idx, &prosp_spear_box, exploit_foe, cand_wing, ech_foot, ech_sweep_hw, exec, margin)
-        if shoulder.ok {
-            return BreakthroughLane(
-                closed        = false,
-                target_enemy  = exploit_foe,
-                start_leg     = shoulder.start_leg,
-                stage_x       = shoulder.stage_x,
-                stage_y       = shoulder.stage_y,
-                has_route     = true,
-                breach_signal = blocker_scan.breach_signal,
-            )
+        let pref_wing = if abs(commander.anchor_across[exploit_foe] - spear_acr) > 0.5 {
+            if commander.anchor_across[exploit_foe] > spear_acr then 1 else -1
+        } else if commander.anchor_across[ech_idx] > spear_acr {
+            1
+        } else {
+            -1
         }
+        shoulder_way(commander, w, frame, ech_idx, spear_idx, &prosp_spear_box, exploit_foe, pref_wing, ech_foot, exec)
     }
-
-    return BreakthroughLane(
-        closed        = false,
-        target_enemy  = exploit_foe,
-        start_leg     = FlankLeg.ClearWing,
-        stage_x       = 0.0,
-        stage_y       = 0.0,
-        has_route     = false,
-        breach_signal = blocker_scan.breach_signal,
-    )
+    return BreakthroughLane(target_enemy = exploit_foe, way = way, breach_signal = blocker_scan.breach_signal)
 }
 
-// Walks the echelon along the way it was given (`ClearWing -> PassWing`), then sets it on its foe. `recheck_lane` is for
-// an echelon already on its way. False means that the mission is over: the spearhead is gone, a foe fit to fight has
-// closed the gap, or the foe it went for has fallen and it has none to take in his place.
+// Walks the echelon along the way it was given, then sets it on its foe. `on_its_way` is for an echelon sent on an
+// earlier decision. False means that the mission is over: the spearhead is gone, a foe fit to fight stands on the way, or
+// the foe it went for has fallen and it has none to take in his place.
 fn compute_breakthrough_order(
-    commander:    *mut Commander,
-    w:            *world::World,
-    frame:        *BattleFrame,
-    side_idx:     int,
-    form_idx:     int,
-    exec:         *content::AiExecution,
-    intent:       *ai_plan::PlanIntent,
-    recheck_lane: bool,
+    commander:  *mut Commander,
+    w:          *world::World,
+    frame:      *BattleFrame,
+    side_idx:   int,
+    form_idx:   int,
+    exec:       *content::AiExecution,
+    intent:     *ai_plan::PlanIntent,
+    on_its_way: bool,
 ) -> bool {
     let spear_idx    = commander.plans[form_idx].support_ally
     let target_enemy = commander.plans[form_idx].target_enemy
@@ -3342,15 +3329,18 @@ fn compute_breakthrough_order(
         return true
     }
 
+    let march_cols   = resolved_columns_for(commander, w, form_idx, -1, exec, intent, in_contact = false, max_half_w = none)
+    let ech_foot     = prospective_footprint_for(commander, w, form_idx, march_cols)
+    let ech_sweep_hw = max(commander.foot_half_w[form_idx], ech_foot.half_w)
     // The way it was given holds until it is walked: asked anew from wherever the echelon stands, it would end as soon as
-    // the spearhead turns a little in its fight. Only a foe fit to fight who steps into the gap calls the echelon back.
-    if recheck_lane {
+    // the spearhead turns a little in its fight, or the echelon's own walk turns the battle's axis.
+    if on_its_way {
+        if way_barred(commander, w, side_idx, form_idx, target_enemy, breakthrough_way_clearance(ech_sweep_hw, exec), intent) {
+            return false
+        }
         let lane = assess_breakthrough_lane(commander, w, frame, side_idx, spear_idx, form_idx, exec, intent)
         if lane.breach_signal {
             set commander.side_plans[side_idx].breach_ticks = exec.breakthrough_breach_window_ticks
-        }
-        if lane.closed {
-            return false
         }
         if not foe_stands {
             if lane.target_enemy < 0 {
@@ -3360,20 +3350,13 @@ fn compute_breakthrough_order(
         }
     }
 
-    let march_cols = resolved_columns_for(commander, w, form_idx, -1, exec, intent, in_contact = false, max_half_w = none)
-    // The second leg runs straight ahead from the end of the first to past the spearhead's front, where that is now.
     if leg_walked and not way_walked {
-        let ech_foot                          = prospective_footprint_for(commander, w, form_idx, march_cols)
-        let ech_sweep_hw                      = max(commander.foot_half_w[form_idx], ech_foot.half_w)
-        let fwd_pad = min(exec.reinforce_gap_m, max(exec.breakthrough_lane_clear_m * 2.0, 0.5 * ech_sweep_hw))
-        let stage_rel_x                       = commander.plans[form_idx].stage_x - frame.mid_x
-        let stage_rel_y                       = commander.plans[form_idx].stage_y - frame.mid_y
-        let stage_acr                         = stage_rel_x * frame.right_x + stage_rel_y * frame.right_y
-        let past_front = frame_to_world(frame, commander.along_hi[spear_idx] + fwd_pad, stage_acr)
-        let pass_pt                           = clamp_anchor(w, edge_margin_eff(w, exec), past_front.x, past_front.y)
+        let prosp_spear_box                   = prospective_spearhead_box(commander, w, spear_idx, intent)
+        let corner = WorldPoint(x = commander.plans[form_idx].stage_x, y = commander.plans[form_idx].stage_y)
+        let end = second_leg_end(w, frame, commander.along_hi[spear_idx], &prosp_spear_box, corner, ech_sweep_hw, exec)
         set commander.plans[form_idx].leg     = FlankLeg.PassWing
-        set commander.plans[form_idx].stage_x = pass_pt.x
-        set commander.plans[form_idx].stage_y = pass_pt.y
+        set commander.plans[form_idx].stage_x = end.x
+        set commander.plans[form_idx].stage_y = end.y
     }
     let passes                           = commander.plans[form_idx].leg == FlankLeg.PassWing
     set commander.has_desired[form_idx]  = true
@@ -4507,7 +4490,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 }
             }
             BreakthroughExploit => {
-                if compute_breakthrough_order(mut commander, w, &frame, side_idx, form_idx, &exec, &intent, recheck_lane = true) {
+                if compute_breakthrough_order(mut commander, w, &frame, side_idx, form_idx, &exec, &intent, on_its_way = true) {
                     set commander.assigned[form_idx] = true
                 } else {
                     clear_transient_plan(&mut commander.plans[form_idx])
@@ -4902,20 +4885,20 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                         set commander.side_plans[side_idx].breach_ticks = exec.breakthrough_breach_window_ticks
                     }
                     let mut admitted = false
-                    if lane.has_route {
+                    if let way = lane.way {
                         set commander.plans[cur_ech].committed         = true
                         set commander.plans[cur_ech].task              = Task.BreakthroughExploit
-                        set commander.plans[cur_ech].leg               = lane.start_leg
+                        set commander.plans[cur_ech].leg               = way.leg
                         set commander.plans[cur_ech].support_ally      = spear_idx
                         set commander.plans[cur_ech].target_enemy      = lane.target_enemy
                         set commander.plans[cur_ech].wing              = 0
                         set commander.plans[cur_ech].has_stage         = true
-                        set commander.plans[cur_ech].stage_x           = lane.stage_x
-                        set commander.plans[cur_ech].stage_y           = lane.stage_y
+                        set commander.plans[cur_ech].stage_x           = way.stage.x
+                        set commander.plans[cur_ech].stage_y           = way.stage.y
                         set commander.plans[cur_ech].poised            = false
                         set commander.plans[cur_ech].flank_stage_ticks = 0
                         abort_reposition_if_transit(&mut commander.plans[cur_ech])
-                        if compute_breakthrough_order(mut commander, w, &frame, side_idx, cur_ech, &exec, &intent, recheck_lane = false) {
+                        if compute_breakthrough_order(mut commander, w, &frame, side_idx, cur_ech, &exec, &intent, on_its_way = false) {
                             set commander.assignments[cur_ech] = ai_plan::Assignment.Reserve
                             set commander.assigned[cur_ech]    = true
                             set admitted                       = true
