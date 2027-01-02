@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -41,15 +41,15 @@ In the scenario where one side holds a flank back (`army_refused_flank`), its ho
 
 
 ## Next
-A designer finds what ends the rides and tries the mend; a coder builds it after that.
+Landed on main as `a452533c`; to be closed.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Horsemen strike: every ride strikes or is turned on a foe who came in 45 of 45 battles of `army_refused_flank` and in 45 of 45 with unseen seeds, in none of either before (the coder's counts on `3859a721` against `195c9f83`; shelf, companies-keep-their-foe/held-back-flank/built/).
+- Other scenarios: `army_asymmetric` 121 of 122, `army_personas` 45, `tactical_flank` 90, unseen 115 of 116, 45 and 90, each the same before and after. Returns for nothing over the 405 battles stay at 0, 5 and 0 (horse, line, reserve). A reserve is back at a foe it left 379 times, 334 before: one more in each `army_refused_flank` battle, which U-4HFSOWCM6C3WQ2VC looks into.
+- Checks on `9d3a661e` (main merged in), read before the landing: check, check:traps (708 passed), net:hash, save:resume, smoke (12 PASS).
+- astra's review (shelf, companies-keep-their-foe/reviews/held-back-1.md) agrees to the change of the older tests R5.1a, M6, F1 and F2. Its medium, that a strike has no end of its own, was so before and is left. Its point on the new test was mended in `ddabd453`.
+- Not watched on a screen.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: riders who are out go on for as long as the plan uses their wing → D-NZSC4J7P7CEA66RV
+- [x] backlog: a reserve leaves its foe to help an ally and is back at him for nothing, once more in each of these battles → already U-4HFSOWCM6C3WQ2VC
