@@ -27,7 +27,9 @@ Out: whom a company faces under one mission (U-IIMJGVOVUJ2Q2XNN has done that), 
 B-7DDI554KGZHXLC3G, found 2027-01-01 by U-IIMJGVOVUJ2Q2XNN. The tool that counts turns and its figures are on the shelf, companies-keep-their-foe/.
 
 ## Next
-A designer finds why the missions change and tries a mend; then a coder builds it.
+A coder builds and tests the mend that was tried. A reserve was sent when its ally's distress rose above 0 and let go when it was back at 0, on a number that jumps with every company that crosses a 50 m line. Now help ends with the ally's fight, a helper whose ally holds without it can go straight to another, and a company that is already closing on a foe is not sent to screen.
+
+Taken by the lead: of 1,113 companies pressed with and without the mend 119 get help sooner and 20 later, all in `tactical_flank`, at worst 75 s where it was 17 s. Each time the reserve was with another ally, where today's code would have kept it too. The echelon still swings, from a cause of its own, and is a backlog item.
 
 ## Evidence
 
