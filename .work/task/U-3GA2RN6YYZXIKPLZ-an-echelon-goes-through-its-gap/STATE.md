@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -35,5 +35,17 @@ A coder builds the mend that was tried (design, trial and counts on the shelf, c
 Taken by the lead: the reserve is then away for about a minute, and pressed companies wait longer for help (2,601 s over 45 battles, 204 s before). That is the price of a breakthrough that is carried out, and no balance is owed.
 
 ## Evidence
+Landed on main as b31e90cb. Counts, design, tool and reviews are on the shelf, companies-keep-their-foe/echelon/ and companies-keep-their-foe/reviews/echelon-1.md, echelon-2.md.
+
+- An echelon goes through its gap: 40 of 45 pass the spearhead's front in `army_center_breakthrough`, and 37 of 45 on unseen seeds; none did before. The longest stood 6 and 7 s. No foe called one back in those battles: only the tests show the recall.
+- It returns for nothing 0 times in those 90 battles (11 times in 45 before).
+- Nothing new is saved; net:hash and save:resume pass.
+- On d8682d2f: check, check:traps (706), net:hash, save:resume and smoke (12 PASS).
+- Price: over 405 battles the pressed companies nobody helps go from 149 to 237, counted before the two rounds of fixes.
+- Not looked at on screen.
+
+The second review's medium, a second leg that passes half a metre too near a spearhead turned by 30 degrees, is dismissed: two companies of one side brush there and make room.
 
 ## Harvest
+- [x] decision: an echelon keeps the way it was given until a foe stands on it: D-CFSMAZNXEA3MDEA3
+- [x] backlog: a reserve sent off is taken back within seconds: B-T6EM6L3UUXBEFNUN
