@@ -6,29 +6,28 @@ owner:
 created: 2027-01-02
 success_criteria:
   - A reserve that is sent off goes on until what it was sent for is done or the battle has changed.
-  - Over the 405 battles it is back at a foe it was taken from, with nothing changed, far less often than 334 times, and short missions of reserves ended for nothing do not grow.
-  - 'Nobody is sent to and fro in its place: the line''s, the cavalry''s and the reserve''s returns for nothing do not grow, and riders strike as often as before'
+  - 'Over the 405 battles the companies of a reserve that are really turned back for nothing, to a foe they left or to an ally they left, fall from 79 to a third of that or less, and short missions of reserves ended for nothing do not grow'
+  - 'Nobody is sent to and fro in its place: the line''s, the cavalry''s and the reserve''s returns for nothing do not grow in sum, and every rider who is sent round a flank strikes as before'
   - mise run check, check:traps, net:hash, save:resume and smoke pass
 ---
 
 # task/a-reserve-goes-through-with-it
 
 ## Purpose
-A reserve company that is sent off is taken back within seconds, or leaves a foe and is at him again a quarter of a minute later. Whoever watches sees a company set out, turn and stand, and the help or the screen it was sent for does not come.
+A reserve company that sets out for a hard-pressed ally arrives there. Today one is stopped half-way by a foe who is busy elsewhere, and another walks to and fro between two allies and reaches neither.
 
 ## Scope
-In: when the army commander lets go of a reserve's screen, of the foe it was sent at, and of the help it was sent to give.
-Out: whom a reserve is sent to in the first place, unless that is the cause; the riders' way round a flank and the echelon's way through its gap, which have rules of their own; balance.
+In: what turns a reserve from its way while it goes to help an ally (`core/battle/ai.pmr#compute_reinforce_order`, `#help_can_move`).
+Out: whom a reserve is sent to, or at, in the first place; screens, which end because the screened foe begins to fight, and that is a change in the battle; the riders' way round a flank and the echelon's way through its gap; balance.
 
 ## Context & constraints
-- Two cases are known. A screen is let go within seconds once the foe it screens is in a fight far off, in `army_refused_flank` and `army_personas`; a reserve is taken off a foe after 4 to 8 s. And a reserve at a foe leaves him to help an ally and is back at him 14 or 15 s later, when he is 34 m off: 334 times over 405 battles, and once more in each battle of `army_refused_flank` when the riders there finish their ride.
-- D-BAJ73I22QFXZ6AM7: what ends an order may not be something that carrying it out changes. D-D4FNKLDNFMNMBF6E: how help is taken up and let go.
-- It builds on U-A2ZA4Q63V2MYT6BS and U-HJON2F2NRGQCCT23, which are not on main yet, and lands after them.
-- The tool that counts missions, and its lists of battles, are on the shelf, companies-keep-their-foe/missions/; counts with the riders' rule in companies-keep-their-foe/held-back-flank/counts/.
+- The unit began from 334 times that a reserve was back at a foe it had left. The design found nearly all of them on paper: the helper marches to the same ally, and only the foe that this ally faces changes in its plan. 45 are real, and the count missed 34 helpers sent back to an ally they had left. The second criterion was put on those two kinds.
+- D-BAJ73I22QFXZ6AM7: what ends an order may not be something that carrying it out changes. D-D4FNKLDNFMNMBF6E: how help is taken up and let go; it needs an addition when this lands.
+- Design, trial, counts and tools are on the shelf, companies-keep-their-foe/reserve-goes-through/. Counts start from `195c9f83` with the held-back flank's rule, which is main's rule since `a452533c`.
 - Promoted from B-T6EM6L3UUXBEFNUN.
 
 ## Next
-An opus designer finds the cause and tries the smallest mend.
+A sonnet coder builds the trial on today's main; then astra's review, all checks, and the landing.
 
 ## Evidence
 
